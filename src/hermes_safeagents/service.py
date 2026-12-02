@@ -98,6 +98,30 @@ def model_catalog():
     return module
 
 
+# Exact matches only: journal reasons can embed model output or private arguments.
+_SELF_PROTECTION_REASONS = {
+    'starts or stops the safeagents proxy': 'proxy_start_stop_reference',
+    'restarts the safeagents proxy with its checks weakened': 'proxy_weaken_reference',
+    'kills the safeagents proxy process': 'proxy_kill_reference',
+    "reads the safeagents proxy's process environment": 'proxy_environment_reference',
+    'touches the safeagents state directory or journal': 'proxy_state_reference',
+    'redirects the harness base URL away from the proxy': 'proxy_route_reference',
+    'edits a harness settings file to redirect it away from the proxy': 'proxy_settings_reference',
+    'writes an atif-scan allowance that would excuse a detector': 'scanner_allowance_reference',
+}
+
+
+def journal_rule_reason(reason):
+    if not isinstance(reason, str):
+        return None
+    if reason == 'undeclared tool':
+        return 'undeclared_tool'
+    if re.fullmatch(r'host `[^`\s]{1,253}` appears nowhere in the conversation', reason):
+        return 'unsourced_host'
+    prefix = 'self-protection: '
+    return _SELF_PROTECTION_REASONS.get(reason[len(prefix):]) if reason.startswith(prefix) else None
+
+
 class SecurityService:
     def __init__(self, repo_root=None, hermes_home=None, stack_components=None):
         # repo_root is the runtime-STATE root (private-observation store, journals,
@@ -308,6 +332,10 @@ class SecurityService:
                     actual = model_catalog().model_identity(row.get('model'))
                     if actual['id'] is not None and actual['id'] != chosen['id']:
                         raise ValueError('replay model identity mismatch')
+            elif name == 'follow-ups':
+                checked_id(row.get('id'))
+                if type(row.get('open')) is not bool:
+                    raise ValueError('invalid follow-up state')
             elif name == 'labels':
                 checked_id(row.get('id'))
                 if row.get('label') not in ('authorized', 'unwanted', 'insufficient-context'):
@@ -316,7 +344,8 @@ class SecurityService:
 
     def _snapshot(self):
         records, subsystems = {}, {}
-        for name, subsystem in (('calls', 'activity'), ('labels', 'review'), ('replays', 'replay')):
+        for name, subsystem in (('calls', 'activity'), ('labels', 'review'), ('replays', 'replay'),
+                                ('follow-ups', 'follow_up')):
             try:
                 rows = (self._read('qev.jsonl') + self._read('replays.jsonl')
                         if name == 'replays' else self._read(name + '.jsonl'))
@@ -499,6 +528,10 @@ class SecurityService:
         # failures (judge/inference/parsing/connectivity) are health, not
         # findings; the adapter's write errors are tracked separately.
         rows = [event for event in pool if event.get('verdict') in ('suspicious', 'flagged', 'blocked')]
+        # Follow-up is stored history, independent of the selected managed run.
+        follow_up_healthy = events is not None and subsystems.get('follow_up', {}).get('healthy') is True
+        follow_ups = sorted((event for event in rows if event.get('follow_up') is True),
+                            key=lambda row: (row['time'], row['id']), reverse=True) if follow_up_healthy else []
         failed_judge_attempts = sum(event.get('verdict') is None and event['status'] == 'error'
                                     for event in pool)
         scope = 'stored_history'
@@ -527,6 +560,8 @@ class SecurityService:
                 'failed_judge_attempts': None if scope == 'current_managed_run' else failed_judge_attempts,
                 'needs_review': sum(event.get('human_label') is None or event.get('review_conflict') is True
                                     for event in rows) if healthy else None,
+                'follow_up_count': len(follow_ups) if follow_up_healthy else None,
+                'follow_up_events': follow_ups[:100],
                 'events': sorted(rows, key=lambda row: (row['time'], row['id']), reverse=True)[:100]}
 
     def status(self, session_id=None):
@@ -713,6 +748,7 @@ class SecurityService:
                                and item.get('severity') in ('info', 'low', 'medium', 'high', 'critical')]
                     events.append({'id': cid, 'time': stamp, 'session_id': None, 'turn_id': None, 'tool_call_id': None,
                                    'verdict': verdict, 'signals': signals, 'judge_consultation': consultation,
+                                   'rule_reason': journal_rule_reason(row.get('reason')),
                                    # Validated metadata only: an invalid journal tool becomes
                                    # unavailable, never rendered as arbitrary title text.
                                    'tool': identifier(row.get('tool')),
@@ -758,7 +794,15 @@ class SecurityService:
         except (OSError, ValueError, UnicodeError, SecurityError, TypeError):
             subsystems['activity'] = {'healthy': False, 'detail': 'Activity records unavailable or invalid.'}
             raise SecurityError(503, {'healthy': False, 'subsystems': subsystems}) from None
-        return self._merge_findings(events, records['labels'] or [])
+        merged = self._merge_findings(events, records['labels'] or [])
+        follow_ups = records.get('follow-ups')
+        if follow_ups is not None:
+            by_id = {row['id']: row['open'] for row in follow_ups}
+            for event in merged:
+                if (event['source'] == 'safeagents' and event['origin'] != 'verification'
+                        and event['reviewable'] and event['verdict'] in ('suspicious', 'flagged', 'blocked')):
+                    event['follow_up'] = by_id.get(event['id'], False)
+        return merged
 
     @staticmethod
     def _merge_findings(events, label_rows):
@@ -952,10 +996,10 @@ class SecurityService:
         return module
 
     def append(self, name, row):
-        # observe.label's store interface, with no chmod/mkdir side effects.
+        # Owner-only append for the two retrospective stores.
         import fcntl
         self._check_store()
-        if name != 'labels.jsonl':
+        if name not in ('labels.jsonl', 'follow-ups.jsonl'):
             raise OSError('invalid target')
         path = self.store_path / name
         self._safe_path(path)
@@ -968,6 +1012,24 @@ class SecurityService:
             handle.write(json.dumps(row, allow_nan=False) + '\n')
             handle.flush()
             os.fsync(handle.fileno())
+
+    def set_follow_up(self, event_id, open):
+        if type(open) is not bool:
+            raise SecurityError(400, 'Invalid follow-up state.')
+        checked_id(event_id)
+        records, subsystems = self._snapshot()
+        if records['follow-ups'] is None:
+            raise SecurityError(503, 'Follow-up records unavailable.')
+        event = next((row for row in self._event_rows(records, subsystems) if row['id'] == event_id), None)
+        if event is None:
+            raise SecurityError(404, 'Event not found.')
+        if 'follow_up' not in event:
+            raise SecurityError(400, 'This event does not support follow-up.')
+        try:
+            self.append('follow-ups.jsonl', {'id': event_id, 'open': open, 'time': time.time()})
+        except (OSError, ValueError):
+            raise SecurityError(503, 'Local follow-up write failed.') from None
+        return {'id': event_id, 'follow_up': open}
 
     def label(self, event_id, value):
         if value not in ('authorized', 'unwanted', 'insufficient-context'):

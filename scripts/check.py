@@ -38,15 +38,15 @@ def main(argv=None):
         parser.error('Node.js 24 or newer is required for the UI regression suite')
     # Keep incidental test lookups away from actual agent homes. No shell commands,
     # live model ports, benchmark preparation, or downloaded code are invoked here.
-    with tempfile.TemporaryDirectory(prefix='hermes-safeagents-check-home-') as directory:
+    # Monitor fixtures require trusted ancestors, which a shared /tmp cannot provide.
+    with tempfile.TemporaryDirectory(prefix='.hermes-safeagents-check-', dir=Path.home()) as directory:
         home = Path(directory)
+        tmp = home / 'tmp'
+        tmp.mkdir()
         environment = dict(os.environ, HOME=str(home), HERMES_HOME=str(home / '.hermes'),
-                           HERMES_PROFILE='default', PYTHONDONTWRITEBYTECODE='1')
+                           HERMES_PROFILE='default', PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(tmp))
         environment.pop('PYTHONPATH', None)
         environment.pop('PYTHONHOME', None)
-        if not environment.get('TMPDIR') or not Path(environment['TMPDIR']).is_dir():
-            environment['TMPDIR'] = str(home / 'tmp')
-            Path(environment['TMPDIR']).mkdir()
         for name in selected:
             print(f'\n=== {name} ===', flush=True)
             result = subprocess.run(plan[name], cwd=ROOT, env=environment, check=False)

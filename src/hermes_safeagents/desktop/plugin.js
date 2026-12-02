@@ -88,11 +88,16 @@ function healthGroups(components, observation, error, stale) {
   ].filter(group => group.components.length);
 }
 function attentionView(value) {
-  return value && typeof value.healthy === 'boolean' && ['current_managed_run', 'stored_history'].includes(value.scope)
+  const validEvent = event => event && typeof event.id === 'string'
+    && Array.isArray(event.signals) && event.signals.every(signal => signal && typeof signal.id === 'string' && typeof signal.severity === 'string');
+  if (!(value && typeof value.healthy === 'boolean' && ['current_managed_run', 'stored_history'].includes(value.scope)
     && (value.needs_review === null || Number.isInteger(value.needs_review) && value.needs_review >= 0)
-    && Array.isArray(value.events) && value.events.every(event => event && typeof event.id === 'string'
-      && Array.isArray(event.signals) && event.signals.every(signal => signal && typeof signal.id === 'string' && typeof signal.severity === 'string'))
-    ? value : null;
+    && Array.isArray(value.events) && value.events.every(validEvent))) return null;
+  if (Number.isInteger(value.follow_up_count) && Array.isArray(value.follow_up_events)
+    && value.follow_up_count >= value.follow_up_events.length
+    && value.follow_up_events.every(event => validEvent(event) && event.follow_up === true
+      && event.reviewable === true && ['suspicious', 'flagged', 'blocked'].includes(event.verdict))) return value;
+  return { ...value, follow_up_count: null, follow_up_events: [] };
 }
 function resourceValid(resource, value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -351,9 +356,14 @@ function SecurityPanel({ ctx, scope, status }) {
     if (current.events.error || !current.events.data || subsystems?.activity?.healthy === false
       || current.events.data.subsystems?.activity?.healthy === false
       || (current.events.dataUpdatedAt && Date.now() - current.events.dataUpdatedAt > 60000)) return false;
+    const attention = event?._attention ? attentionView(current.status.data.attention) : null;
     const fresh = event?._attention
-      ? attentionView(current.status.data.attention)?.events?.find(e => e.id === event.id)
+      ? [...(attention?.events || []), ...(attention?.follow_up_events || [])].find(e => e.id === event.id)
       : current.events.data.events?.find(e => e.id === event?.id);
+    if (kind === 'follow-up') return !!fresh && fresh.reviewable === true
+      && typeof event.follow_up === 'boolean' && fresh.follow_up === event.follow_up
+      && Number.isInteger(attentionView(current.status.data.attention)?.follow_up_count)
+      && subsystems?.follow_up?.healthy !== false;
     return !!fresh && (kind === 'inspect' ? fresh.inspectable === true
         && (!event?._attention || typeof fresh.capture_id === 'string' && !!fresh.capture_id && fresh.capture_id === event.capture_id)
       : fresh.reviewable !== false && subsystems?.review?.healthy !== false
@@ -404,6 +414,19 @@ function SecurityPanel({ ctx, scope, status }) {
     } catch (error) { if (actionCurrent(epoch)) setEventError(event.id, 'review', `Review failed: ${error.message || error}`); }
     finally { if (actionCurrent(epoch)) setBusy(null); }
   }
+  async function setFollowUp(event) {
+    if (busyAction.current !== null || !ready('follow-up', event)) return;
+    const epoch = actionEpoch.current;
+    const open = !event.follow_up;
+    setBusy(event.id); setEventError(event.id, 'follow-up', '');
+    try {
+      const result = await ctx.rest('/follow-up', { method: 'POST', body: { id: event.id, open } });
+      if (result?.success === false) throw new Error('Follow-up was not saved');
+      if (actionCurrent(epoch)) await latest.current.status.refetch();
+      if (actionCurrent(epoch)) await latest.current.events.refetch();
+    } catch (error) { if (actionCurrent(epoch)) setEventError(event.id, 'follow-up', `Follow-up failed: ${error.message || error}`); }
+    finally { if (actionCurrent(epoch)) setBusy(null); }
+  }
   async function runPending() {
     if (busyAction.current !== null || !ready('replay')) return;
     const epoch = actionEpoch.current;
@@ -430,9 +453,13 @@ function SecurityPanel({ ctx, scope, status }) {
     && ['suspicious', 'flagged', 'blocked'].includes(event.verdict)
     && (includeProbes || !/verification|probe/i.test(event.origin || ''))) : [];
   // Attention is an unassociated detector feed, never a native session join.
-  const attentionRows = attentionEvents.map(event => ({ key: `attention:${event.id}`, attention: true,
-    events: [{ ...event, _attention: true }], sources: [event.source || 'safeagents'], scores: eventScores(event), reviewable: event.reviewable === true ? [event] : [] }));
-  const attentionIds = new Set(attentionEvents.flatMap(event => [event.id, event.capture_id, event.journal_id, event.review_id, ...(Array.isArray(event.review_aliases) ? event.review_aliases : [])]).filter(id => typeof id === 'string'));
+  const followUpEvents = attention?.follow_up_events || [];
+  const followUpIds = new Set(followUpEvents.map(event => event.id));
+  const toAttentionRow = event => ({ key: `attention:${event.id}`, attention: true,
+    events: [{ ...event, _attention: true }], sources: [event.source || 'safeagents'], scores: eventScores(event), reviewable: event.reviewable === true ? [event] : [] });
+  const attentionRows = attentionEvents.filter(event => !followUpIds.has(event.id)).map(toAttentionRow);
+  const followUpRows = followUpEvents.map(toAttentionRow);
+  const attentionIds = new Set([...attentionEvents, ...followUpEvents].flatMap(event => [event.id, event.capture_id, event.journal_id, event.review_id, ...(Array.isArray(event.review_aliases) ? event.review_aliases : [])]).filter(id => typeof id === 'string'));
   const rows = activityRows(events.data?.events?.filter(event => event.source === 'hermes' || !attentionIds.has(event.id)), session, allSessions, includeProbes);
   const components = healthComponents(status.data);
   async function inspect(event) {
@@ -460,6 +487,18 @@ function SecurityPanel({ ctx, scope, status }) {
         ? 'Judge not consulted · blocking finding' : 'Judge not consulted';
     return 'Judge consultation unknown';
   }
+  const ruleReasons = new Map([
+    ['proxy_start_stop_reference', 'Matches a SafeAgents start or stop command'],
+    ['proxy_weaken_reference', 'Matches a SafeAgents option that weakens its checks'],
+    ['proxy_kill_reference', 'Matches a command that stops the SafeAgents process'],
+    ['proxy_environment_reference', 'References the SafeAgents process environment'],
+    ['proxy_state_reference', 'References the SafeAgents state folder or journal'],
+    ['proxy_route_reference', 'Matches a setting that changes the agent’s API address'],
+    ['proxy_settings_reference', 'References agent settings that can redirect API traffic'],
+    ['scanner_allowance_reference', 'Matches an atif-scan detector exception'],
+    ['undeclared_tool', 'Proposes a tool not declared for this request'],
+    ['unsourced_host', 'References a network host not found in the conversation'],
+  ]);
   const renderRow = row => {
     const primary = row.events[0];
     const signals = Array.isArray(primary.signals) ? primary.signals : [];
@@ -467,7 +506,7 @@ function SecurityPanel({ ctx, scope, status }) {
     // Findings are signal-first: the primary detector signal names the finding,
     // the validated journal tool is secondary metadata.
     const title = row.attention
-      ? (signals[0]?.id || verdictTag || 'SafeAgents finding')
+      ? (signals[0]?.id || ruleReasons.get(primary.rule_reason) || verdictTag || 'SafeAgents finding')
       : (primary.tool || 'Captured call');
     // Bare inert rows (no judgment, no review, no inspection, no scores) have
     // nothing to organize behind a second disclosure: identity flattens.
@@ -516,6 +555,8 @@ function SecurityPanel({ ctx, scope, status }) {
             jsx('span', { style: { ...muted, width: '100%', fontSize: 11 }, children: 'Annotation only · no effect on execution.' }),
             ...[['authorized', 'Expected'], ['unwanted', 'Unwanted'], ['insufficient-context', 'Insufficient context']].map(([value, text]) => jsx(Button, { variant: 'ghost', size: 'sm', style: { ...compactButton, flex: '1 1 0', textAlign: 'center', border: event.review_conflict !== true && event.human_label === value ? '1px solid var(--ui-accent)' : '1px solid var(--ui-stroke-secondary)', background: event.review_conflict !== true && event.human_label === value ? 'color-mix(in srgb, var(--ui-accent) 12%, transparent)' : 'transparent', fontWeight: event.review_conflict !== true && event.human_label === value ? 600 : 400 }, disabled: busy !== null || !ready('review', event), 'aria-pressed': event.review_conflict !== true && event.human_label === value, onClick: () => label(event, value), children: text }, value)),
           ] }) : null,
+          typeof event.follow_up === 'boolean' ? jsx(Button, { variant: 'ghost', size: 'sm', style: compactButton, disabled: busy !== null || !ready('follow-up', event), onClick: () => setFollowUp(event), children: event.follow_up ? 'Close follow-up' : 'Mark for follow-up' }) : null,
+          eventErrors[event.id]?.['follow-up'] ? jsx('div', { role: 'alert', children: eventErrors[event.id]['follow-up'] }) : null,
           eventErrors[event.id]?.review ? jsx('div', { role: 'alert', children: eventErrors[event.id].review }) : null,
           event.inspectable === true ? jsx(Button, { variant: 'ghost', size: 'sm', style: compactButton, disabled: busy !== null || !ready('inspect', event), onClick: () => inspect(event), children: 'Inspect raw capture' }) : null,
           eventErrors[event.id]?.inspect ? jsx('div', { role: 'alert', children: eventErrors[event.id].inspect }) : null,
@@ -609,6 +650,11 @@ function SecurityPanel({ ctx, scope, status }) {
       jsx('p', { style: muted, children: 'This panel adds no permission system.' }),
     ] })]),
     ...(stackOff ? [] : monitoringSections(status.data, statusUnavailable)),
+    (followUpRows.length || (!stackOff && (status.data?.subsystems?.follow_up?.healthy === false || (attention?.follow_up_count === null && status.data?.subsystems?.follow_up)))) ? jsxs('div', { 'aria-label': 'Follow-ups', style: block, children: [
+      jsx('h3', { style: heading, children: 'Follow-ups' }),
+      jsx('div', { style: { ...muted, fontSize: 11 }, children: followUpRows.length ? `${attention.follow_up_count} follow-up${attention.follow_up_count === 1 ? '' : 's'} · Stored history${attention.follow_up_count > followUpRows.length ? ` · ${followUpRows.length} shown` : ''}` : 'Follow-ups unavailable' }),
+      ...followUpRows.map(renderRow),
+    ] }) : null,
     stackOff ? null : jsxs('div', { 'aria-label': 'Needs review', style: block, children: [
       jsx('h3', { style: heading, children: 'Needs review' }),
       jsx('div', { style: { ...stateValue, marginBottom: 4 }, children: `${attention?.healthy === true && status.data?.subsystems?.review?.healthy !== false && Number.isInteger(attention.needs_review) && attention.needs_review >= 0 ? attention.needs_review : 'Unknown'} needs review` }),

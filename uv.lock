@@ -130,7 +130,7 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = "==0.133.1" },
     { name = "httpx", specifier = "==0.28.1" },
-    { name = "safeagents", git = "https://github.com/huggingface/safeagents?rev=dcf38e0a911d6e6a53966d46ecf1d9d6b86e3c01" },
+    { name = "safeagents", git = "https://github.com/huggingface/safeagents?rev=be292e11965d866756029c875be31fcceef04be4" },
 ]
 
 [[package]]
@@ -390,7 +390,7 @@ wheels = [
 [[package]]
 name = "safeagents"
 version = "0.0.1"
-source = { git = "https://github.com/huggingface/safeagents?rev=dcf38e0a911d6e6a53966d46ecf1d9d6b86e3c01#dcf38e0a911d6e6a53966d46ecf1d9d6b86e3c01" }
+source = { git = "https://github.com/huggingface/safeagents?rev=be292e11965d866756029c875be31fcceef04be4#be292e11965d866756029c875be31fcceef04be4" }
 dependencies = [
     { name = "atif-scan" },
     { name = "httpx" },

@@ -1274,6 +1274,44 @@ test('Needs review leads native Activity with unassociated verdict, signals and 
   assert.equal(h.calls.at(-1).options.body.value, 'authorized');
 });
 
+test('journal-only finding explains the matched rule without claiming the action happened', () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 3, events: [
+    attentionEvent({ signals: [], rule_reason: 'proxy_state_reference' }),
+    attentionEvent({ id: 'journal:unknown', signals: [], rule_reason: 'PRIVATE_FIXTURE' }),
+    attentionEvent({ id: 'journal:network', signals: [], rule_reason: 'unsourced_host' }),
+  ] };
+  const attention = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Needs review');
+  const text = visibleText(attention);
+  assert.match(text, /References the SafeAgents state folder or journal/);
+  assert.match(text, /References a network host not found in the conversation/);
+  assert.doesNotMatch(text, /PRIVATE_FIXTURE/);
+});
+
+test('reviewed findings stay visible in follow-up outside the recent list', async () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 1,
+    events: [attentionEvent({ id: 'journal:ordinary' })],
+    follow_up_count: 1, follow_up_events: [attentionEvent({ follow_up: true, human_label: 'insufficient-context' })] };
+  h.data.stack = { state: 'off', launchable: true, components: stackComponents() };
+  let nodes = h.nodes(h.draw());
+  assert.equal(nodes.some(n => n.props['aria-label'] === 'Needs review'), false);
+  assert.equal(nodes.some(n => n.props['data-event-id'] === 'journal:ordinary'), false);
+  const attention = nodes.find(n => n.props['aria-label'] === 'Follow-ups');
+  assert.ok(attention);
+  assert.match(visibleText(attention), /1 follow-up/);
+  const close = h.nodes(attention).find(n => n.props.children === 'Close follow-up');
+  assert.ok(close && !close.props.disabled);
+  await close.props.onClick();
+  assert.equal(h.calls.at(-1).path, '/follow-up');
+  assert.equal(h.calls.at(-1).options.body.id, 'journal:canonical');
+  assert.equal(h.calls.at(-1).options.body.open, false);
+  h.errors.status = new Error('offline'); h.draw();
+  const writes = h.calls.filter(c => c.path === '/follow-up').length;
+  await close.props.onClick();
+  assert.equal(h.calls.filter(c => c.path === '/follow-up').length, writes);
+});
+
 test('attention trusts only backend canonical joins, removes proven duplicates and routes raw inspection by capture ID', async () => {
   const h = harness(); h.c.plugin.register(h.ctx);
   const joined = attentionEvent({ id: 'journal:joined', journal_id: 'journal:joined', review_id: 'journal:joined', capture_id: 'capture:joined', review_aliases: ['capture:joined'], inspectable: true, judge_consultation: 'consulted', judge_outcome: 'block', scores: [scoreFixture('live', 'qev', 0.95, { would_flag: true })] });

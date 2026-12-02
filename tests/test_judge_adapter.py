@@ -142,16 +142,17 @@ if __name__ == '__main__':
 class ProvenanceRetryTests(unittest.TestCase):
     def test_startup_probe_retries_then_succeeds(self):
         calls = {'n': 0}
-        real = adapter.model_info
+        expected = {'model_path': adapter.get_model('lite')['model_path']}
         def flaky(url):
             calls['n'] += 1
             if calls['n'] < 3:
                 raise ConnectionError('backend still starting')
-            return real(url)
+            return expected
         with patch.object(adapter, 'PROBE_RETRY_SECONDS', 10.0), \
              patch.object(adapter, 'model_info', flaky):
             provenance = adapter.selected_provenance('lite')
         self.assertEqual(calls['n'], 3)
+        self.assertEqual(provenance, expected)
         self.assertEqual(adapter.model_identity(provenance)['id'], 'lite')
 
     def test_startup_probe_gives_up_after_bounded_window(self):

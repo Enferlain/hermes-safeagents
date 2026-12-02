@@ -85,7 +85,13 @@ Those public projections are **not authoritative transport routing state**. `ctx
 
 Within the supported deployment, status/activity follow `focusedStoredSessionId`, not the runtime session ID. A compact visible **Session** row displays its short ID with the full ID in a native tooltip; clearing focus displays **None selected**, without an extra RPC or private title query. Owner, public projection, gateway and durable-session changes remount private state and advance the scope epoch, so late responses and A → B → A transitions cannot revive an earlier reveal or query. Hidden/closed panes also discard raw state. Stale/error review and inspection guards, independent subsystem health, explicit inspectability, and the serialized raw byte cap remain enforced.
 
-Retaining `api_request_id` does not establish exact SafeAgents detector-to-tool correlation. Backend action aggregation, incremental JSONL caching, and contextual enforcement remain outside this pass.
+Retaining `api_request_id` does not establish exact SafeAgents detector-to-tool correlation. The pinned Guard journals its own local call ID; it does not persist the upstream/native tool-call ID or Hermes request ID alongside every finding. Exact links need a shared identity recorded at the proxy decision and in native Hermes telemetry, including when a call is suppressed before dispatch. A request can contain multiple calls, so a request ID alone is not enough. Preserve unlinked historical findings rather than joining by timing or tool names.
+
+Journal-only findings can display a fixed explanation for recognized SafeAgents self-protection and policy rules. The pane receives an allowlisted reason code, not raw journal text, hostnames, or arguments. Unknown reasons keep the normal verdict/signal display; a rule match does not prove execution.
+
+Follow-ups are independent of post-hoc labels and enforcement. Mark or close one in Details & review; open follow-ups appear separately from recent findings and can remain visible with the monitoring stack off. They come from stored history, not just the current run. State is append-only in the owner-only `follow-ups.jsonl`; corrupted follow-up data is reported separately from review-label or coverage health.
+
+Backend action aggregation, incremental JSONL caching, and contextual enforcement remain outside this pass.
 
 ## Observation UI contract
 

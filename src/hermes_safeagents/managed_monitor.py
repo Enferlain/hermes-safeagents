@@ -176,6 +176,19 @@ SUPPORTED_SOURCE = {
     "utils.py": "9de94d82fa98ad95569ed6397b3332d74892c45ff691ee66a3546d1f9da94b70",
 }
 
+# Complete source manifests for upstream dcf38e0 and be292e1.
+SUPPORTED_SOURCES = (
+    SUPPORTED_SOURCE,
+    {
+        **SUPPORTED_SOURCE,
+        "constants.py": "fbcf66ea818cfd35eab1a19aef996b962eb0408be862aba19c366f00ccf07b02",
+        "policy.py": "20f358cef093e6f855c5831a22819f2ee8ea2c3e1e017e4e08a6be16438a99f8",
+        "rewrite.py": "a30d03c397b16cb09f386548bab7722d63d6704521c4333d62e59845646a40e2",
+        "scan.py": "2e59c2df76fa9afe658a4a14c277d31205f4a24840c4aa679833c8b437bcc8c4",
+        "selfprotect.py": "de1fe16dbcb9ca283e46f994dc017a779635817741add0d0b5bf9a4b170dbafe",
+    },
+)
+
 
 class EvidenceError(ValueError):
     """Deliberately carries no private source content."""
@@ -206,8 +219,9 @@ def _verify_package(package):
     # unexpected extra or missing module fails verification outright.
     present = sorted(path.name for path in package.glob("*.py"))
     _require(present == sorted(SUPPORTED_SOURCE))
-    for name, digest in SUPPORTED_SOURCE.items():
-        _require(hashlib.sha256(_read(package / name, 262144, shared=True)).hexdigest() == digest)
+    digests = {name: hashlib.sha256(_read(package / name, 262144, shared=True)).hexdigest()
+               for name in present}
+    _require(digests in SUPPORTED_SOURCES)
 
 
 def _importable(root):

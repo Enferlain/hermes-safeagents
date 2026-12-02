@@ -1,4 +1,5 @@
 """Router mounted by Hermes inside its authenticated plugin namespace only."""
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
@@ -66,6 +67,12 @@ async def inspect(request: Request):
 async def label(request: Request):
     data = await body(request, ('id', 'value'))
     return call('label', event_id=data['id'], value=data['value'])
+
+
+@router.post('/follow-up')
+async def follow_up(request: Request):
+    data = await body(request, ('id', 'open'))
+    return await asyncio.to_thread(call, 'set_follow_up', event_id=data['id'], open=data['open'])
 
 
 @router.get('/replay')

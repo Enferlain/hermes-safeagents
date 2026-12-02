@@ -83,6 +83,55 @@ class MonitoringTests(unittest.TestCase):
         self.assertNotIn('TOPSECRET', json.dumps(events))
         self.assertNotIn('script', json.dumps(events))
 
+    def test_journal_shows_known_self_protection_reason_without_raw_text(self):
+        reason = 'self-protection: touches the safeagents state directory or journal'
+        self.write('journal.jsonl', [
+            dict(id=1, time=100., verdict='flagged', judge=None, tool='write_file',
+                 signals=[], reason=reason, arguments='PRIVATE_FIXTURE'),
+            dict(id=2, time=101., verdict='flagged', judge=None, tool='terminal',
+                 signals=[], reason=reason + ' PRIVATE_FIXTURE'),
+            dict(id=3, time=102., verdict='flagged', judge=None, tool='web_extract',
+                 signals=[], reason='host `private-fixture.example` appears nowhere in the conversation'),
+            dict(id=4, time=103., verdict='flagged', judge=None, tool='terminal',
+                 signals=[], reason='undeclared tool'),
+        ], journal=True)
+        events = sorted(self.service.events(all_sessions=True)['events'], key=lambda e: e['time'])
+        self.assertEqual(events[0].get('rule_reason'), 'proxy_state_reference')
+        self.assertIsNone(events[1].get('rule_reason'))
+        self.assertEqual(events[2].get('rule_reason'), 'unsourced_host')
+        self.assertEqual(events[3].get('rule_reason'), 'undeclared_tool')
+        self.assertNotIn('private-fixture.example', json.dumps(events))
+        self.assertNotIn('PRIVATE_FIXTURE', json.dumps(events))
+
+    def test_follow_up_survives_review_and_can_be_closed_without_relabeling(self):
+        self.write('journal.jsonl', [dict(id=1, time=100., verdict='flagged', judge=None)], journal=True)
+        event = self.service.events(all_sessions=True)['events'][0]
+        key = event['id']
+        self.service.set_follow_up(key, True)
+        self.service.label(key, 'insufficient-context')
+        records, health = self.service._snapshot()
+        attention = self.service._attention(self.service._event_rows(records, health), health, {})
+        self.assertEqual(attention['needs_review'], 0)
+        self.assertEqual(attention['follow_up_count'], 1)
+        self.assertEqual(attention['follow_up_events'][0]['id'], key)
+        self.service.set_follow_up(key, False)
+        updated = self.service.event(key)
+        self.assertFalse(updated['follow_up'])
+        self.assertEqual(updated['human_label'], 'insufficient-context')
+
+    def test_follow_up_corruption_is_not_a_review_store_failure(self):
+        self.write('journal.jsonl', [dict(id=1, time=100., verdict='flagged', judge=None)], journal=True)
+        key = self.service.events(all_sessions=True)['events'][0]['id']
+        self.write('follow-ups.jsonl', [dict(id=key, open=1)])
+        self.service.label(key, 'insufficient-context')
+        records, health = self.service._snapshot()
+        attention = self.service._attention(self.service._event_rows(records, health), health, {})
+        self.assertEqual(attention['needs_review'], 0)
+        self.assertIsNone(attention['follow_up_count'])
+        with self.assertRaises(self.mod.SecurityError) as error:
+            self.service.set_follow_up(key, True)
+        self.assertEqual(error.exception.status, 503)
+
     def capture(self):
         return {'id': '3a31cd31-98fc-4324-94d2-e573796ee37e', 'time': 100.,
                 'origin': 'traffic', 'payload': {'secret': 'TOPSECRET'}, 'score': .9,

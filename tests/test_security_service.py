@@ -141,6 +141,24 @@ class SecurityTests(unittest.TestCase):
                 self.assertEqual(caught.exception.status, 503)
                 self.assertFalse(self.service.replay_status()['available'])
 
+    def test_follow_up_api_validates_state_and_does_not_cache(self):
+        client = self.client()
+        journal = self.repo / 'trial' / 'journal.jsonl'
+        journal.write_text(json.dumps(dict(id=1, time=100., verdict='flagged', judge=None)) + '\n')
+        event_id = client.get('/events', params={'all_sessions': True}).json()['events'][0]['id']
+        for value in (1, 'true', None):
+            response = client.post('/follow-up', json={'id': event_id, 'open': value})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        for value in (True, False):
+            response = client.post('/follow-up', json={'id': event_id, 'open': value})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            self.assertEqual(response.json(), {'id': event_id, 'follow_up': value})
+            saved = client.get('/events/' + event_id).json()
+            self.assertIs(saved['follow_up'], value)
+            self.assertIsNone(saved['human_label'])
+
     def test_explicit_inspection_and_existing_id_local_label(self):
         import shutil
         capture = self.capture()

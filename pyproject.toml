@@ -9,7 +9,7 @@ license-files = ["LICENSE", "NOTICE"]
 dependencies = [
   "fastapi==0.133.1",
   "httpx==0.28.1",
-  "safeagents @ git+https://github.com/huggingface/safeagents@dcf38e0a911d6e6a53966d46ecf1d9d6b86e3c01",
+  "safeagents @ git+https://github.com/huggingface/safeagents@be292e11965d866756029c875be31fcceef04be4",
 ]
 
 [tool.uv]

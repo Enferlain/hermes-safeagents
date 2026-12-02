@@ -57,5 +57,5 @@ suite requires Node.js 24+.
 
 Extracted from `Enferlain/safeagents-eval` at its `pre-split-baseline` tag;
 commit history preserved via git-filter-repo. Upstream SafeAgents is pinned at
-`huggingface/safeagents@dcf38e0` (see `pyproject.toml`); upgrades require
+`huggingface/safeagents@be292e1` (see `pyproject.toml`); upgrades require
 re-running the provenance manifest checks.
