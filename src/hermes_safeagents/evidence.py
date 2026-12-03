@@ -7,11 +7,15 @@ task_text projection are copied and pinned by tests).
 """
 import hashlib
 import json
+import collections
 import functools
 import logging
 import math
+import os
 import re
+import threading
 import time
+import weakref
 
 LOG = logging.getLogger('hermes-safeagents')
 SCHEMA = 1
@@ -25,6 +29,8 @@ SCAN_CHARS = 4096         # per-message prefix used for classification, hashing 
 HISTORY_WINDOW = WIRE_WINDOW = 2000
 MAX_WIRE_HASHES = 50
 MAX_KEYS = 20
+SESSION_VIEWS = 64        # sessions whose latest evidence is kept in memory for the shadow scorer
+VIEW_APPROVALS = 20       # recent approval responses kept per session view
 ARGS_HASH_CAP = 1 << 20   # canonical bytes hashed for pre_tool_call arguments
 ARGS_MAX_ITEMS = 50_000   # top-level container size beyond which arguments are not walked at all
 SYNTHETIC_MARKERS = ('[IMPORTANT: Background process', '[Your active task list was preserved',
@@ -187,27 +193,43 @@ def fallback_is_real_user(message):
     return not any(text.startswith(marker) for marker in SYNTHETIC_MARKERS)
 
 
-def _too_many_nodes(value, limit=ARGS_MAX_ITEMS):
-    """True when the structure has more than ``limit`` containers/items at any depth (cycles included).
+_COLLECTORS = weakref.WeakSet()
 
-    Bounded: stops counting as soon as the limit is passed, before any sorting or encoding."""
-    count, stack, seen = 0, [value], set()
+
+def _after_fork_in_child():
+    for collector in list(_COLLECTORS):
+        collector._views_lock = threading.Lock()  # never inherit a lock another thread held at fork
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
+def _too_many_nodes(value, limit=ARGS_MAX_ITEMS):
+    """True when walking the structure would visit more than ``limit`` items, counting shared containers each
+    time they are reached (so a DAG cannot hide exponential work). Raises ValueError on a cycle.
+
+    Iterative and bounded: stops as soon as the limit is passed, before any copying, sorting or encoding."""
+    count, path, stack = 0, set(), [(False, value)]
     while stack:
-        current = stack.pop()
-        if isinstance(current, (dict, list, tuple)):
-            if id(current) in seen:  # cycle or shared reference: not canonical JSON
-                raise ValueError('cyclic or shared container in arguments')
-            seen.add(id(current))
+        leaving, current = stack.pop()
+        if leaving:
+            path.discard(id(current))
+            continue
         if isinstance(current, dict):
-            count += len(current)
-            if count > limit:
-                return True
-            stack.extend(current.values())
+            children = current.values()
         elif isinstance(current, (list, tuple)):
-            count += len(current)
-            if count > limit:
-                return True
-            stack.extend(current)
+            children = current
+        else:
+            continue
+        if id(current) in path:
+            raise ValueError('cyclic arguments')
+        count += len(current)
+        if count > limit:
+            return True
+        path.add(id(current))
+        stack.append((True, current))
+        stack.extend((False, child) for child in children)
     return False
 
 
@@ -246,6 +268,36 @@ class EvidenceCollector:
     def __init__(self, telemetry, classifier=None):
         self.telemetry = telemetry
         self._classifier = classifier
+        # Bounded in-memory view per session (LRU): the latest classified user rows and recent approvals.
+        # Rows are fresh plain dicts built by this collector, never Hermes objects.
+        self._views = collections.OrderedDict()
+        self._views_lock = threading.Lock()
+        _COLLECTORS.add(self)
+
+    def _view_update(self, session_id, rows=None, fork=None, approval=None, harness=None):
+        if not session_id:
+            return
+        with self._views_lock:
+            view = self._views.pop(session_id, None) or {
+                'rows': [], 'fork': False, 'snapshot_time': None,
+                'approvals': collections.deque(maxlen=VIEW_APPROVALS)}
+            if rows is not None:
+                view.update(rows=rows, fork=bool(fork), snapshot_time=time.time(), harness=harness)
+            if approval is not None:
+                view['approvals'].append(approval)
+            self._views[session_id] = view
+            while len(self._views) > SESSION_VIEWS:
+                self._views.popitem(last=False)
+
+    def session_view(self, session_id):
+        """A copy of the session's latest evidence, or None when nothing was recorded for it."""
+        with self._views_lock:
+            view = self._views.get(session_id)
+            if view is None:
+                return None
+            return {'rows': [dict(row) for row in view['rows']], 'fork': view['fork'],
+                    'snapshot_time': view['snapshot_time'], 'harness': view.get('harness'),
+                    'approvals': [dict(a) for a in view['approvals']]}
 
     def _classify(self, message):
         if not isinstance(message, dict) or message.get('role') != 'user':
@@ -305,15 +357,22 @@ class EvidenceCollector:
         wire = wire if isinstance(wire, (list, tuple)) else []
         if len(wire) > WIRE_WINDOW:
             gaps.append('wire_window_truncated')
-        count, hashes = 0, []
+        count, hashes, last_non_user = 0, [], None
         if classified:
             for message in wire[-WIRE_WINDOW:]:
                 if isinstance(message, dict) and message.get('role') == 'user':
                     digest = _sha(_content_text(message))
                     if digest not in real_hashes:
                         count += 1
+                        last_non_user = message
                         if len(hashes) < MAX_WIRE_HASHES:
                             hashes.append(digest)
+        fork = bool(task_id and session_id and task_id != session_id)
+        if classified:
+            harness = None
+            if fork and last_non_user is not None:  # the Hermes-authored review prompt (in memory only, bounded)
+                harness = {'text': _clip(_content_text(last_non_user), COMMAND_TEXT)[0], 'time': time.time()}
+            self._view_update(session_id, rows=rows, fork=fork, harness=harness)
         projection = None
         try:
             projection = _sha(task_text({'messages': wire}))
@@ -344,6 +403,9 @@ class EvidenceCollector:
             automated = decided_by == 'aux_llm' or (choice or '').startswith('smart_')
             fields.update(choice=choice, decided_by=decided_by,
                           decider_class='automated' if automated else 'human_or_unknown_surface')
+            self._view_update(_id(kw.get('session_id')), approval={
+                'time': time.time(), 'choice': choice, 'decided_by': decided_by, 'decider_class': fields['decider_class'],
+                'surface': _id(kw.get('surface')), 'pattern_keys': keys})
         self._emit(kind, session_id=_id(kw.get('session_id')), session_key=_id(kw.get('session_key')),
                    turn_id=_id(kw.get('turn_id')), tool_call_id=_id(kw.get('tool_call_id')),
                    surface=_id(kw.get('surface')), pattern_key=pattern_key, pattern_keys=keys, pattern_key_count=key_total,

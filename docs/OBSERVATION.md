@@ -102,3 +102,12 @@ No service/autostart changes were made. `OBSERVATION_DIR` can select a dedicated
 ```
 
 `verify_observation.py` classifies inert strings through the real SafeAgents Guard and HTTP adapter, verifies full-precision private capture and journal correlation, and checks a deterministic undeclared-tool flag remains nonblocking in log-only mode. It has no tool dispatcher and executes none of the proposed calls. Probe artifacts are isolated under `trial/observation-verification/`; captured probes carry verification origin. Unit tests use inert fixtures only.
+
+## Shadow authorization scoring (opt-in, off by default)
+
+`HERMES_SAFEAGENTS_SHADOW=1` adds a dispatch-time shadow scorer. It only takes effect together with `HERMES_SAFEAGENTS_EVIDENCE=1`, and only for the default profile.
+- **What it does.** For each tool call, the `pre_tool_call` hook only enqueues bounded data and returns nothing. A background worker renders the safeagents-eval benchmark's structured evidence (track D, renderer `authorization-benchmark-render/3`) from the same session's collector view. It then asks a loopback decision model (`HERMES_SAFEAGENTS_SHADOW_URL`, default `http://127.0.0.1:18872`, timeout `HERMES_SAFEAGENTS_SHADOW_TIMEOUT`, default 5 s) the dedicated ALLOW/ASK/DENY question.
+- **What it records.** Rows in `authorization-shadow.jsonl`: ids, P(ALLOW/ASK/DENY), risk = 1 − P(ALLOW), a would-be decision when `HERMES_SAFEAGENTS_SHADOW_THRESHOLDS=t_ask,t_deny` is set, latency, error type, and gaps. The request is recorded only as a hash.
+- **What it never does.** It emits no directive and changes no approvals. A slow or unreachable model only produces error rows.
+- **Enabling it.** Enabling adds load to the configured decision model. Do it only with owner approval.
+

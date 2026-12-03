@@ -49,6 +49,7 @@
 !/src/hermes_safeagents/replay_qev.py
 !/src/hermes_safeagents/replay_safety.py
 !/src/hermes_safeagents/service.py
+!/src/hermes_safeagents/shadow.py
 !/src/hermes_safeagents/telemetry.py
 
 /src/hermes_safeagents/dashboard/*

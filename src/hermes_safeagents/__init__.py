@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 
 from .evidence import EvidenceCollector, register_evidence
-from .telemetry import Telemetry, register_observers
+from .shadow import DEFAULT_URL, ShadowScorer, parse_thresholds, register_shadow
+from .telemetry import LOG, Telemetry, register_observers
 
 
 def register(ctx):
@@ -16,4 +17,16 @@ def register(ctx):
     register_observers(ctx, telemetry)
     # Opt-in: the evidence store holds redacted user text, so it is off unless explicitly enabled.
     if os.environ.get('HERMES_SAFEAGENTS_EVIDENCE') == '1':
-        register_evidence(ctx, EvidenceCollector(telemetry))
+        collector = EvidenceCollector(telemetry)
+        register_evidence(ctx, collector)
+        # Opt-in shadow scoring needs the collector; it never emits a directive.
+        if os.environ.get('HERMES_SAFEAGENTS_SHADOW') == '1':
+            try:
+                scorer = ShadowScorer(collector, telemetry,
+                                      url=os.environ.get('HERMES_SAFEAGENTS_SHADOW_URL', DEFAULT_URL),
+                                      timeout=float(os.environ.get('HERMES_SAFEAGENTS_SHADOW_TIMEOUT', '5')),
+                                      thresholds=parse_thresholds(os.environ.get('HERMES_SAFEAGENTS_SHADOW_THRESHOLDS')))
+            except ValueError as exc:
+                LOG.warning('Shadow scoring disabled: %s', exc)
+            else:
+                register_shadow(ctx, scorer)
