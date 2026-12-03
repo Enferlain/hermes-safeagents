@@ -25,6 +25,7 @@
 /docs/*
 !/docs/OBSERVATION.md
 !/docs/SECURITY_APP.md
+!/docs/COLLECTOR_TRIAL.md
 
 /scripts/*
 !/scripts/check.py
