@@ -1,5 +1,6 @@
 """Local read/review backend. Imports do not install hooks or start workers."""
 import fcntl
+from bisect import bisect_left
 import hashlib
 import json
 import math
@@ -608,56 +609,119 @@ class SecurityService:
                 'subsystems': subsystems, 'counts': counts, 'pending': []}
 
     def _correlator(self):
-        """Tier-1 capture attribution: request-interval binding onto native identity.
+        """Tier-1 capture attribution: causal per-session request binding.
 
-        A capture is taken while a response streams; Hermes dispatches its tool
-        calls only after that response completes. Binding the capture to the
-        request whose interval covers it (Hermes sends one request at a time per
-        session) lands on that request's native events, which carry the full
-        session/turn/tool-call/api-request chain. Within one request, several
-        same-tool calls can share a response batch: session and turn are still
-        unambiguous, the exact tool call is not — reported as 'request', never
-        guessed. Zero or conflicting evidence leaves the capture unassociated.
+        The proxy judges a tool call while the model response streams; Hermes
+        dispatches that call only after the response completes. So a capture at
+        time t can only belong to a request that started strictly before t and
+        whose same-tool 'proposed' event is at or after t. Hermes sends one
+        request at a time per session, so each session contributes at most one
+        candidate request: its latest route strictly before t. Candidates are
+        counted per unique tool_call_id (proposed/completed rows of one call are
+        one call). Events whose api_request_id is missing or unknown count for
+        their session's in-flight request inside its dispatch window
+        [t, next route start of that session). Exactly one session with one
+        call is 'exact'; one session with several calls is 'request'; several
+        sessions, an unanchored competing call or any inconsistency leaves the
+        capture unassociated. Never guessed.
         """
         try:
-            routes = sorted((r for r in (self._read('security-routes.jsonl') or [])
-                             if r.get('origin') == 'native_hook'
-                             and isinstance(r.get('api_request_id'), str)
-                             and number(r.get('time')) is not None),
-                            key=lambda r: r['time'])
-            native_events = [e for e in (self._read('security-events.jsonl') or [])
-                             if isinstance(e.get('tool'), str)
-                             and number(e.get('time')) is not None]
+            routes_by_session = {}
+            for r in self._read('security-routes.jsonl') or []:
+                if (r.get('origin') == 'native_hook' and isinstance(r.get('api_request_id'), str)
+                        and r['api_request_id'] and isinstance(r.get('session_id'), str) and r['session_id']
+                        and number(r.get('time')) is not None):
+                    routes_by_session.setdefault(r['session_id'], []).append((number(r['time']), r['api_request_id']))
+            raw_events = [e for e in (self._read('security-events.jsonl') or [])
+                          if isinstance(e.get('tool'), str) and e.get('status') == 'proposed'
+                          and isinstance(e.get('tool_call_id'), str) and e['tool_call_id']
+                          and number(e.get('time')) is not None]
         except (OSError, ValueError, UnicodeError, SecurityError):
-            routes, native_events = [], []
+            routes_by_session, raw_events = {}, []
+        # A request with no successor in its session still has a bounded dispatch window.
+        last_window, unanchored_window = 3600.0, 60.0
+        # Route rows are request instances: an api_request_id reissued later in a session is a
+        # separate request owning [its start, next route start of that session).
+        instances = {}
+        route_times = {}
+        for sid, rows in routes_by_session.items():
+            rows.sort(key=lambda row: row[0])
+            route_times[sid] = [moment for moment, _ in rows]
+            for position, (started, rid) in enumerate(rows):
+                end = rows[position + 1][0] if position + 1 < len(rows) else started + last_window
+                instances.setdefault(rid, []).append((sid, started, end))
+        # tool -> parallel sorted (times, events) lists
+        by_instance, orphans, unanchored = {}, {}, {}
+
+        def place(table, key, event):
+            table.setdefault(key, {}).setdefault(event['tool'], []).append(event)
+
+        for e in raw_events:
+            sid, rid = e.get('session_id'), e.get('api_request_id')
+            sid = sid if isinstance(sid, str) and sid else None
+            owners = instances.get(rid) if isinstance(rid, str) and rid else None
+            if owners is None:
+                if sid is not None and sid in routes_by_session:
+                    place(orphans, sid, e)
+                else:
+                    place(unanchored, None, e)
+                continue
+            if sid is None or all(owner != sid for owner, _, _ in owners):
+                # Sessionless, or naming a request another session owns: it cannot be placed, so it competes.
+                place(unanchored, None, e)
+                continue
+            home = [(started, rid) for owner, started, end in owners if owner == sid and started <= e['time'] < end]
+            if home:
+                place(by_instance, (sid, home[0][0], rid), e)
+            else:
+                place(orphans, sid, e)
+
+        def freeze(table):
+            for tools in table.values():
+                for tool, events in tools.items():
+                    events.sort(key=lambda event: event['time'])
+                    tools[tool] = ([event['time'] for event in events], events)
+        for table in (by_instance, orphans, unanchored):
+            freeze(table)
+
+        def span(table, key, tool, low, high=None):
+            entry = table.get(key, {}).get(tool)
+            if entry is None:
+                return []
+            times, events = entry
+            stop = len(events) if high is None else bisect_left(times, high)
+            return events[bisect_left(times, low):stop]
 
         def correlate(capture):
             state = (capture.get('payload') or {}).get('state') or {}
             tool, moment = state.get('tool'), number(capture.get('time'))
-            if not isinstance(tool, str) or moment is None or not routes:
+            if not isinstance(tool, str) or moment is None or not routes_by_session:
                 return None
-            prior = [r for r in routes if r['time'] <= moment + 0.5]
-            if not prior:
+            found = {}
+            for sid, times in route_times.items():
+                position = bisect_left(times, moment)  # routes strictly before the capture
+                if position == 0:
+                    continue
+                started, rid = routes_by_session[sid][position - 1]
+                end = times[position] if position < len(times) else started + last_window
+                calls = {}
+                for e in span(by_instance, (sid, started, rid), tool, moment):
+                    calls.setdefault(e['tool_call_id'], e)
+                for e in span(orphans, sid, tool, moment, end):
+                    calls.setdefault(e['tool_call_id'], e)
+                if calls:
+                    found[sid] = calls
+            if span(unanchored, None, tool, moment, moment + unanchored_window):
                 return None
-            candidates = [e for e in native_events
-                          if e.get('api_request_id') == prior[-1]['api_request_id']
-                          and e.get('tool') == tool
-                          and moment - 2 <= e['time'] <= moment + 60]
-            if not candidates:
-                # Some native events carry no api linkage; a tight dispatch
-                # window is the only remaining evidence — unique match only.
-                candidates = [e for e in native_events
-                              if e.get('tool') == tool
-                              and moment - 2 <= e['time'] <= moment + 30]
-            if not candidates:
+            if len(found) != 1:
                 return None
-            sessions = {e.get('session_id') for e in candidates}
-            turns = {e.get('turn_id') for e in candidates}
-            if len(sessions) != 1 or len(turns) != 1 or None in sessions | turns:
+            (sid, calls), = found.items()
+            turns = {e.get('turn_id') for e in calls.values()}
+            if len(turns) != 1 or None in turns:
                 return None
-            exact = len(candidates) == 1
-            return {'session_id': sessions.pop(), 'turn_id': turns.pop(),
-                    'tool_call_id': candidates[0].get('tool_call_id') if exact else None,
+            exact = len(calls) == 1
+            return {'session_id': sid, 'turn_id': turns.pop(),
+                    'tool_call_id': next(iter(calls)) if exact else None,
                     'identity_status': 'exact' if exact else 'request'}
 
         return correlate

@@ -922,6 +922,60 @@ class CorrelationTests(unittest.TestCase):
         self.assertIsNone(row['tool_call_id'])
         self.assertEqual(row['identity_status'], 'request')
 
+    # ywe regression fixtures: causal per-session binding (see _correlator docstring).
+    def other_session(self, time, sid='o', api='o:api:1'):
+        return {**self.route(time, api=api), 'session_id': sid, 'turn_id': 'o:t:r'}
+
+    def other_event(self, time, call='call_o', api='o:api:1', sid='o'):
+        return {**self.event(time, api=api, call=call), 'session_id': sid, 'turn_id': 'o:t:r'}
+
+    def test_next_request_shortly_after_capture_is_not_bound(self):
+        # Old rule (+0.5 s tolerance) bound the session's NEXT request; the capture
+        # belongs to the request that started before it.
+        self.write('calls.jsonl', [self.capture()])
+        self.write('security-routes.jsonl', [self.route(995.), self.route(1000.3, api='s:t:r:api:2')])
+        self.write('security-events.jsonl', [self.event(1000.2, call='call_a'),
+                                             self.event(1004., call='call_b', api='s:t:r:api:2')])
+        row = self.result()
+        self.assertEqual(row['tool_call_id'], 'call_a')
+        self.assertEqual(row['identity_status'], 'exact')
+
+    def test_concurrent_sessions_with_matching_calls_stay_unassociated(self):
+        self.write('calls.jsonl', [self.capture()])
+        self.write('security-routes.jsonl', [self.route(995.), self.other_session(996.)])
+        self.write('security-events.jsonl', [self.event(1002.), self.other_event(1003.)])
+        row = self.result()
+        self.assertIsNone(row['session_id'])
+        self.assertIsNone(row['identity_status'])
+
+    def test_other_sessions_later_route_does_not_steal_binding(self):
+        # Old rule took the globally latest route (another session's) as the request.
+        self.write('calls.jsonl', [self.capture()])
+        self.write('security-routes.jsonl', [self.route(995.), self.other_session(999.)])
+        self.write('security-events.jsonl', [self.event(1002.), {**self.other_event(1003.), 'tool': 'read_file'}])
+        row = self.result()
+        self.assertEqual(row['session_id'], 's')
+        self.assertEqual(row['identity_status'], 'exact')
+
+    def test_proposed_and_completed_rows_of_one_call_are_exact(self):
+        completed = {**self.event(1005.), 'status': 'completed', 'execution': 'tool_returned'}
+        self.write('calls.jsonl', [self.capture()])
+        self.write('security-routes.jsonl', [self.route(995.)])
+        self.write('security-events.jsonl', [self.event(1002.), completed])
+        row = self.result()
+        self.assertEqual(row['tool_call_id'], 'call_1')
+        self.assertEqual(row['identity_status'], 'exact')
+
+    def test_missing_api_id_calls_count_within_dispatch_window_only(self):
+        inside = self.event(1002., call='call_a'); inside.pop('api_request_id')
+        after_next = self.event(1020., call='call_b'); after_next.pop('api_request_id')
+        self.write('calls.jsonl', [self.capture()])
+        self.write('security-routes.jsonl', [self.route(995.), self.route(1010., api='s:t:r:api:2')])
+        self.write('security-events.jsonl', [self.event(1001., call='call_c'), inside, after_next])
+        row = self.result()
+        self.assertEqual(row['identity_status'], 'request')
+        self.assertIsNone(row['tool_call_id'])
+
     def test_events_without_api_id_resolve_by_window_fallback(self):
         event = self.event(1002.)
         event.pop('api_request_id')
@@ -943,6 +997,48 @@ class CorrelationTests(unittest.TestCase):
         row = self.result()
         self.assertIsNone(row['session_id'])
         self.assertIsNone(row['identity_status'])
+
+    def test_reissued_api_id_binds_only_to_instance_whose_window_contains_event(self):
+        # Same api id on two route rows of one session: call_later belongs to the second instance.
+        self.write('calls.jsonl', [self.capture()])
+        self.write('security-routes.jsonl', [self.route(995.), self.route(1010.)])
+        self.write('security-events.jsonl', [self.event(1012., call='call_later')])
+        row = self.result()
+        self.assertIsNone(row['session_id'])
+        self.assertIsNone(row['identity_status'])
+
+    def test_event_naming_another_sessions_request_is_a_competitor(self):
+        self.write('calls.jsonl', [self.capture()])
+        self.write('security-routes.jsonl', [self.route(995., api='A'), self.other_session(500., sid='zzz', api='Z')])
+        self.write('security-events.jsonl', [{**self.event(1002., api='A'), 'session_id': 'zzz'}])
+        row = self.result()
+        self.assertIsNone(row['session_id'])
+        self.assertIsNone(row['identity_status'])
+
+    def test_correlation_scales_with_sessions_events_and_routes(self):
+        import time as clock
+        sessions, per_session = 60, 90
+        routes, events, captures = [], [], []
+        for n in range(sessions):
+            sid = f's{n}'
+            for k in range(per_session):
+                moment = 100. + k * 10 + n * 0.01
+                api = f'{sid}:api:{k}'
+                routes.append({**self.route(moment, api=api), 'session_id': sid})
+                for j in range(2):
+                    events.append({**self.event(moment + 5 + j * 0.001, api=api, tool='tool_%d' % (k % 7),
+                                                call=f'{sid}-{k}-{j}'), 'session_id': sid})
+        events = events[:11000]
+        for c in range(300):
+            captures.append({**self.capture(id='%08d-98fc-4324-94d2-e573796ee37e' % c, time=100. + c * 3 + 0.5)})
+        self.write('calls.jsonl', captures)
+        self.write('security-routes.jsonl', routes)
+        self.write('security-events.jsonl', events)
+        correlate = self.service._correlator()
+        started = clock.monotonic()
+        for capture in captures:
+            correlate({**capture, 'payload': {'state': {'tool': 'tool_%d' % (int(capture['time']) % 7)}}})
+        self.assertLess(clock.monotonic() - started, 5.0)
 
     def test_merged_journal_finding_inherits_session_attribution(self):
         capture = self.capture()

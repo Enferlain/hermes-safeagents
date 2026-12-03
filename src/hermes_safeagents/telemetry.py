@@ -1,8 +1,10 @@
 """Metadata-only native observations. No approval authority, input capture or injection."""
+import atexit
 import hashlib
 import json
 import logging
 import os
+import queue
 from pathlib import Path
 import importlib.util
 import stat
@@ -10,6 +12,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 import uuid
+import weakref
 
 LOG = logging.getLogger('hermes-safeagents')
 
@@ -41,12 +44,113 @@ def observed_route(base_url, api_mode):
     return None
 
 
+_INSTANCES = weakref.WeakSet()
+EXIT_FLUSH_SECONDS = 1.0
+DROP_LOG_EVERY = 1000
+
+
+def _after_fork_in_child():
+    for collector in list(_INSTANCES):
+        collector._reset_after_fork()
+
+
+def _flush_at_exit():
+    # Bounded: a stalled store must not hang interpreter shutdown. Rows still queued after the
+    # bound (or lost to an abnormal exit such as SIGKILL) are not persisted.
+    deadline = time.monotonic() + EXIT_FLUSH_SECONDS
+    for collector in list(_INSTANCES):
+        try:
+            collector.flush(max(0.0, deadline - time.monotonic()))
+        except Exception:
+            pass
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+atexit.register(_flush_at_exit)
+
+
 class Telemetry:
-    def __init__(self, directory):
+    """Observers only enqueue (O(1), never block); one daemon writer thread persists rows.
+
+    Hermes treats pre_tool_call as fail-closed: a callback that raises or runs past
+    plugins.hook_callback_timeout blocks the tool call. Storage latency must therefore
+    never be on the hook path. When the bounded queue is full the row is dropped and
+    counted; writer errors are counted and logged, never raised to a hook.
+    """
+    QUEUE_LIMIT = 10_000
+
+    def __init__(self, directory, queue_limit=None):
         self.directory = Path(directory)
+        self._queue_limit = queue_limit or self.QUEUE_LIMIT
+        self._reset_after_fork()
+        _INSTANCES.add(self)
+
+    def _reset_after_fork(self):
+        """Fresh locks, empty queue and counters; also the initial state.
+
+        A forked child inherits only the forking thread: locks held by other threads would
+        never be released and queued rows would be written twice (parent and child).
+        """
         self.lock = threading.Lock()
+        self._start_lock = threading.Lock()
+        self._stats_lock = threading.Lock()
+        self.queue = queue.Queue(maxsize=self._queue_limit)
+        self.dropped = 0
+        self.write_errors = 0
+        self._writer = None
+        self._writer_pid = os.getpid()
+
+    def stats(self):
+        with self._stats_lock:
+            return {'queued': self.queue.qsize(), 'dropped': self.dropped, 'write_errors': self.write_errors}
 
     def _append(self, name, row):
+        # Never blocks: enqueue or drop. Raw callback kwargs never reach here.
+        self._ensure_writer()
+        try:
+            self.queue.put_nowait((name, row))
+        except queue.Full:
+            with self._stats_lock:
+                self.dropped += 1
+                count = self.dropped
+            if count == 1 or count % DROP_LOG_EVERY == 0:
+                LOG.warning('Security observation queue full; %d row(s) dropped so far', count)
+
+    def _ensure_writer(self):
+        if self._writer_pid != os.getpid():
+            self._reset_after_fork()  # fallback when the fork hook did not run
+        if self._writer is not None and self._writer_pid == os.getpid() and self._writer.is_alive():
+            return
+        with self._start_lock:
+            if self._writer is not None and self._writer_pid == os.getpid() and self._writer.is_alive():
+                return
+            writer = threading.Thread(target=self._run_writer, name='hermes-safeagents-telemetry', daemon=True)
+            self._writer, self._writer_pid = writer, os.getpid()
+            writer.start()
+
+    def _run_writer(self):
+        while True:
+            name, row = self.queue.get()
+            try:
+                self._write(name, row)
+            except BaseException as exc:
+                with self._stats_lock:
+                    self.write_errors += 1
+                LOG.warning('Security observation write failed (%s); row dropped', type(exc).__name__)
+            finally:
+                self.queue.task_done()
+
+    def flush(self, timeout=5.0):
+        """Wait until every queued row has been written; True when drained."""
+        deadline = time.monotonic() + timeout
+        while self.queue.unfinished_tasks:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.002)
+        return True
+
+    def _write(self, name, row):
         # Fixed filenames only; raw callback kwargs are never serialized.
         if self.directory.is_symlink():
             raise OSError('symlink refused')

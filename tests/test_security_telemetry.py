@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 
 PATH = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents' / 'telemetry.py'
@@ -39,6 +41,7 @@ class TelemetryTests(unittest.TestCase):
                 provider='custom', base_url='http://127.0.0.1:8788/api/coding/paas/v4', api_mode='chat_completions',
                 user_message='INERT_PRIVATE_TASK', request={'token':'INERT_PRIVATE_TOKEN'},
                 conversation_history=[{'content':'INERT_PRIVATE_HISTORY'}])
+            self.assertTrue(collector.flush(5))
             path = Path(tmp) / 'store' / 'security-routes.jsonl'
             text = path.read_text()
             self.assertNotIn('INERT_PRIVATE', text)
@@ -62,6 +65,7 @@ class TelemetryTests(unittest.TestCase):
                         tool_name='write_file', args={'content':'INERT_PRIVATE_ARGUMENT'}, result='INERT_PRIVATE_OUTPUT')
             self.assertIsNone(callbacks['pre_tool_call'](**args))
             self.assertIsNone(callbacks['post_tool_call'](**args, status='success'))
+            self.assertTrue(collector.flush(5))
             text = (Path(tmp) / 'store' / 'security-events.jsonl').read_text()
             rows = [json.loads(line) for line in text.splitlines()]
             self.assertEqual(rows[0]['id'], rows[1]['id'])
@@ -79,6 +83,7 @@ class TelemetryTests(unittest.TestCase):
             for request in ('api/one', 'api/two', None, None):
                 self.assertIsNone(collector.pre_tool_call(**fields, api_request_id=request))
                 self.assertIsNone(collector.post_tool_call(**fields, api_request_id=request, status='ok'))
+            self.assertTrue(collector.flush(5))
             text = (Path(tmp) / 'store' / 'security-events.jsonl').read_text()
             rows = [json.loads(line) for line in text.splitlines()]
             for index, request in enumerate(('api/one', 'api/two', None, None)):
@@ -114,6 +119,7 @@ class TelemetryTests(unittest.TestCase):
                     status_kwargs = {} if status is None else {'status': status}
                     getattr(collector, stage + '_tool_call')(
                         session_id='session', tool_call_id='call', **status_kwargs)
+                    self.assertTrue(collector.flush(5))
                     row = json.loads((Path(tmp) / 'store' / 'security-events.jsonl').read_text().splitlines()[-1])
                     self.assertEqual(row['status'], expected_status)
                     self.assertEqual(row['execution'], execution)
@@ -135,6 +141,185 @@ class TelemetryTests(unittest.TestCase):
                 self.assertIsNone(callbacks[name]())
             self.assertIn('execution not intercepted', str(log.output))
             self.assertNotIn('INERT_PRIVATE', str(log.output))
+
+    def test_hung_storage_never_delays_hooks_and_overflow_drops_are_counted(self):
+        # Regression (hermes-safeagents-7nd): pre_tool_call is fail-closed in Hermes, so a
+        # storage stall must not be observable from the hook.
+        from unittest.mock import patch
+        module = self.module()
+        release, entered = threading.Event(), threading.Event()
+        real_fsync = os.fsync
+        def hanging_fsync(fd):
+            entered.set()
+            release.wait(30)
+            return real_fsync(fd)
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp, patch.object(module.os, 'fsync', hanging_fsync):
+            collector = module.Telemetry(Path(tmp) / 'store', queue_limit=3)
+            self.addCleanup(release.set)
+            fields = dict(session_id='s', turn_id='t', tool_name='terminal', args={'x': 'INERT_PRIVATE'})
+            started = time.monotonic()
+            self.assertIsNone(collector.pre_tool_call(tool_call_id='c0', **fields))
+            self.assertTrue(entered.wait(5), 'writer should be stuck inside fsync')
+            for index in range(1, 10):
+                self.assertIsNone(collector.pre_tool_call(tool_call_id=f'c{index}', **fields))
+            self.assertLess(time.monotonic() - started, 0.5)
+            # one row in the stuck writer + 3 queued; the other 6 were dropped, not raised
+            self.assertEqual(collector.dropped, 6)
+            self.assertFalse(collector.flush(0.05))
+            release.set()
+            self.assertTrue(collector.flush(5))
+            rows = [json.loads(line) for line in (Path(tmp) / 'store' / 'security-events.jsonl').read_text().splitlines()]
+            self.assertEqual([row['tool_call_id'] for row in rows], ['c0', 'c1', 'c2', 'c3'])
+            self.assertEqual((Path(tmp) / 'store' / 'security-events.jsonl').stat().st_mode & 0o777, 0o600)
+            self.assertNotIn('INERT_PRIVATE', (Path(tmp) / 'store' / 'security-events.jsonl').read_text())
+
+    def test_writer_errors_are_counted_and_logged_not_raised(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            target = Path(tmp) / 'real'
+            target.mkdir()
+            link = Path(tmp) / 'store'
+            link.symlink_to(target)
+            collector = module.Telemetry(link)
+            with self.assertLogs('hermes-safeagents', level='WARNING') as log:
+                self.assertIsNone(collector.pre_tool_call(session_id='s', tool_call_id='c'))
+                self.assertTrue(collector.flush(5))
+            self.assertEqual(collector.write_errors, 1)
+            self.assertIn('write failed', str(log.output))
+            self.assertEqual(list(target.iterdir()), [])
+            # the writer survives and recovers once the store is sane
+            link.unlink()
+            collector.pre_tool_call(session_id='s', tool_call_id='c2')
+            self.assertTrue(collector.flush(5))
+            self.assertTrue((link / 'security-events.jsonl').exists())
+
+    def test_hook_never_enters_storage_on_the_calling_thread(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            collector = module.Telemetry(Path(tmp) / 'store')
+            writers = []
+            stall = threading.Event()
+            def stalled(*_args):
+                writers.append(threading.get_ident())
+                stall.wait(30)
+            collector._write = stalled
+            collector.pre_tool_call(session_id='s', tool_call_id='warm')
+            durations = []
+            for index in range(200):
+                started = time.perf_counter()
+                collector.pre_tool_call(session_id='s', tool_call_id=f'c{index}')
+                durations.append(time.perf_counter() - started)
+            time.sleep(0.05)
+            stall.set()
+            self.assertNotIn(threading.get_ident(), writers)
+            self.assertLess(sorted(durations)[len(durations) // 2], 0.05)
+
+    def test_stats_expose_queue_drop_and_write_error_counters(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            collector = module.Telemetry(Path(tmp) / 'store', queue_limit=2)
+            self.assertEqual(collector.stats(), {'queued': 0, 'dropped': 0, 'write_errors': 0})
+            stall = threading.Event()
+            collector._write = lambda *a: stall.wait(30)
+            for index in range(8):
+                collector.pre_tool_call(session_id='s', tool_call_id=f'c{index}')
+            stats = collector.stats()
+            self.assertGreaterEqual(stats['dropped'], 5)
+            self.assertLessEqual(stats['queued'], 2)
+            stall.set()
+
+            def boom(*a):
+                raise OSError('disk')
+            collector = module.Telemetry(Path(tmp) / 'store2')
+            collector._write = boom
+            collector.pre_tool_call(session_id='s', tool_call_id='x')
+            self.assertTrue(collector.flush(5))
+            self.assertEqual(collector.stats()['write_errors'], 1)
+
+    def test_drops_log_first_then_every_thousandth_without_row_content(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            collector = module.Telemetry(Path(tmp) / 'store', queue_limit=1)
+            stall = threading.Event()
+            collector._write = lambda *a: stall.wait(30)
+            collector.pre_tool_call(session_id='s', tool_call_id='fill-secret')
+            time.sleep(0.05)
+            collector.pre_tool_call(session_id='s', tool_call_id='fill-secret2')
+            with self.assertLogs('hermes-safeagents', level='WARNING') as logs:
+                for index in range(2001):
+                    collector.pre_tool_call(session_id='s', tool_call_id=f'drop-secret-{index}')
+            stall.set()
+            self.assertEqual(collector.stats()['dropped'], 2001)
+            self.assertEqual(len(logs.records), 3)  # 1st, 1000th, 2000th
+            self.assertNotIn('secret', ' '.join(r.getMessage() for r in logs.records))
+
+    @unittest.skipUnless(hasattr(os, 'fork') and hasattr(os, 'register_at_fork'), 'POSIX fork required')
+    def test_fork_child_rebuilds_locks_and_drops_inherited_rows(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            store = Path(tmp) / 'store'
+            collector = module.Telemetry(store)
+            stall = threading.Event()
+            collector._write = lambda *a: stall.wait(30)
+            for index in range(3):
+                collector.pre_tool_call(session_id='s', tool_call_id=f'inherited{index}')
+            time.sleep(0.05)
+            collector._start_lock.acquire()  # held by "another thread" at fork time
+            collector.lock.acquire()
+            pid = os.fork()
+            if pid == 0:
+                code = 0
+                try:
+                    if not (collector._start_lock.acquire(False) and collector.lock.acquire(False)):
+                        code = 2
+                    elif collector.queue.qsize() or collector.stats() != {'queued': 0, 'dropped': 0, 'write_errors': 0}:
+                        code = 3
+                    else:
+                        collector._start_lock.release()
+                        collector.lock.release()
+                        del collector._write  # real storage in the child
+                        collector.pre_tool_call(session_id='child', tool_call_id='fresh')
+                        if not collector.flush(5):
+                            code = 4
+                        else:
+                            text = (store / 'security-events.jsonl').read_text()
+                            if 'inherited' in text or 'fresh' not in text:
+                                code = 5
+                except BaseException:
+                    code = 9
+                os._exit(code)
+            deadline = time.monotonic() + 20
+            status = None
+            while time.monotonic() < deadline:
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    break
+                time.sleep(0.02)
+            else:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+                self.fail('forked child hung')
+            collector.lock.release()
+            collector._start_lock.release()
+            stall.set()
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+
+    def test_queued_rows_are_flushed_at_normal_exit(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            store = Path(tmp) / 'store'
+            script = (
+                'import importlib.util, time, sys\n'
+                f'spec = importlib.util.spec_from_file_location("t", {str(PATH)!r})\n'
+                'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                f'c = m.Telemetry({str(store)!r})\n'
+                'real = c._write\n'
+                'c._write = lambda *a: (time.sleep(0.1), real(*a))\n'
+                'for i in range(4): c.pre_tool_call(session_id="s", tool_call_id="c%d" % i)\n')
+            subprocess.run([sys.executable, '-I', '-c', script], check=True, timeout=30)
+            rows = (store / 'security-events.jsonl').read_text().splitlines()
+            self.assertEqual(len(rows), 8 // 2)
 
     def test_route_does_not_accept_remote_lookalikes_or_responses(self):
         module = self.module()
@@ -169,6 +354,9 @@ class TelemetryTests(unittest.TestCase):
                 module.register(Context())
                 self.assertEqual(set(hooks), {'pre_api_request','pre_tool_call','post_tool_call'})
                 hooks['pre_api_request'](session_id='fixture-session', provider='openai-codex')
+                for _ in range(500):
+                    if (home/'.hermes/hermes-safeagents/trial/private-observation/security-routes.jsonl').exists(): break
+                    time.sleep(0.01)
                 self.assertTrue((home/'.hermes/hermes-safeagents/trial/private-observation/security-routes.jsonl').exists())
                 hooks.clear()
                 constants.get_hermes_home = lambda:home/'.hermes/profiles/other'
