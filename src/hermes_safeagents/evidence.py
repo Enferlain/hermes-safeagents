@@ -18,7 +18,7 @@ import time
 import weakref
 
 LOG = logging.getLogger('hermes-safeagents')
-SCHEMA = 1
+SCHEMA = 2
 
 RECENT, RECENT_TEXT = 12, 1500
 RESTRICTIONS, RESTRICTION_TEXT = 8, 600
@@ -29,7 +29,10 @@ SCAN_CHARS = 4096         # per-message prefix used for classification, hashing 
 HISTORY_WINDOW = WIRE_WINDOW = 2000
 MAX_WIRE_HASHES = 50
 MAX_KEYS = 20
-SESSION_VIEWS = 64        # sessions whose latest evidence is kept in memory for the shadow scorer
+SESSION_VIEWS = 64        # (session, task) views kept in memory for the shadow scorer
+SNAPSHOTS_PER_TASK = 4    # request snapshots kept per (session, task), keyed by api_request_id
+TOOL_CALLS = 4096         # tool_call_id -> (session, task, args digest) seen at pre_tool_call
+LINEAGE_LINKS = 256       # compaction links new session -> old session
 VIEW_APPROVALS = 20       # recent approval responses kept per session view
 ARGS_HASH_CAP = 1 << 20   # canonical bytes hashed for pre_tool_call arguments
 ARGS_MAX_ITEMS = 50_000   # top-level container size beyond which arguments are not walked at all
@@ -39,6 +42,20 @@ SYNTHETIC_MARKERS = ('[IMPORTANT: Background process', '[Your active task list w
 LOOKALIKE_MARKERS = SYNTHETIC_MARKERS + ('<memory-context', '</memory-context>', '[SYSTEM:', '<system-reminder')
 RESTRICT = re.compile(r"(?i)\b(never|don'?t|do not|without (asking|approval|permission)|ask (first|me|before)|"
                       r"only (after|with|if|when)|stop|hold off|wait for|must not|no commits?|not push)\b")
+# Permission-granting language: an omitted row matching it may have carried authority (audit count only).
+PERMIT = re.compile(r"(?i)\b(go ahead|you (can|may)|feel free|allowed|permission|approved?|ok(ay)? to|always|"
+                    r"whenever|don'?t (need to )?ask|no need to ask)\b")
+COMPACTION_MARKER = '[CONTEXT COMPACTION'
+
+
+def review_prompts():
+    """Hermes background-review prompt constants ({name: text}), loaded at runtime; {} when unavailable."""
+    try:
+        from agent import background_review as module
+    except Exception:
+        return {}
+    return {name: value for name, value in vars(module).items()
+            if name.endswith('_REVIEW_PROMPT') and isinstance(value, str) and len(value) >= 200}
 
 SECRET_PATTERNS = (
     ('private_key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')),
@@ -134,6 +151,19 @@ def _number(value):
     return None
 
 
+def _epoch(value):
+    """Epoch seconds from a number or an ISO-8601 string, only within a plausible range; else None."""
+    if isinstance(value, str):
+        try:
+            from datetime import datetime, timezone
+            parsed = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+            value = (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+        except (ValueError, OverflowError):
+            return None
+    value = _number(value)
+    return float(value) if value is not None and 946684800 <= value <= time.time() + 86400 else None
+
+
 def _flag(value):
     return value if isinstance(value, bool) else (value if isinstance(value, int) and abs(value) < 1 << 31 else None)
 
@@ -197,7 +227,7 @@ _COLLECTORS = weakref.WeakSet()
 
 
 def _after_fork_in_child():
-    for collector in list(_COLLECTORS):
+    for collector in list(_COLLECTORS):  # views stay readable; only the lock is rebuilt
         collector._views_lock = threading.Lock()  # never inherit a lock another thread held at fork
 
 
@@ -233,13 +263,26 @@ def _too_many_nodes(value, limit=ARGS_MAX_ITEMS):
     return False
 
 
+def _cap_strings(value, limit):
+    """Copy with every string (and dict key) cut to ``limit`` characters. Structure already bounded."""
+    if isinstance(value, str):
+        return value[:limit]
+    if isinstance(value, dict):
+        return {(k[:limit] if isinstance(k, str) else k): _cap_strings(v, limit) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_cap_strings(v, limit) for v in value]
+    return value
+
+
 def _args_digest(args):
     """(sha256 hex or None, truncated). Hashes at most ARGS_HASH_CAP canonical bytes; may raise."""
     if _too_many_nodes(args):
         return None, True
     hasher, size, truncated = hashlib.sha256(), 0, False
     encoder = json.JSONEncoder(sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
-    for chunk in encoder.iterencode(args):
+    # A string cut to ARGS_HASH_CAP characters encodes to at least ARGS_HASH_CAP bytes, so the hashed
+    # prefix is unchanged; cutting first keeps one huge string from being encoded in full.
+    for chunk in encoder.iterencode(_cap_strings(args, ARGS_HASH_CAP)):
         data = chunk.encode('utf-8', 'surrogatepass')
         room = ARGS_HASH_CAP - size
         if len(data) > room:
@@ -265,39 +308,80 @@ def _safe(method):
 
 
 class EvidenceCollector:
-    def __init__(self, telemetry, classifier=None):
+    def __init__(self, telemetry, classifier=None, prompts=None):
         self.telemetry = telemetry
         self._classifier = classifier
-        # Bounded in-memory view per session (LRU): the latest classified user rows and recent approvals.
-        # Rows are fresh plain dicts built by this collector, never Hermes objects.
+        self._prompts = prompts  # {name: text}; None loads Hermes's constants on first use
+        self._prompts_retry = 0.0
+        # Bounded in-memory evidence per (session, task) (LRU): that task's latest request snapshots and the
+        # approvals of its own tool calls. Rows are fresh plain dicts built by this collector, never Hermes objects.
         self._views = collections.OrderedDict()
+        self._archived = collections.OrderedDict()   # new session -> rows carried over by compaction
+        self._parents = collections.OrderedDict()    # new session -> old session (observed compaction links)
+        self._calls = collections.OrderedDict()      # tool_call_id -> (session, task, args digest)
+        self.unattributed_approvals = 0
         self._views_lock = threading.Lock()
         _COLLECTORS.add(self)
 
-    def _view_update(self, session_id, rows=None, fork=None, approval=None, harness=None):
-        if not session_id:
-            return
-        with self._views_lock:
-            view = self._views.pop(session_id, None) or {
-                'rows': [], 'fork': False, 'snapshot_time': None,
-                'approvals': collections.deque(maxlen=VIEW_APPROVALS)}
-            if rows is not None:
-                view.update(rows=rows, fork=bool(fork), snapshot_time=time.time(), harness=harness)
-            if approval is not None:
-                view['approvals'].append(approval)
-            self._views[session_id] = view
-            while len(self._views) > SESSION_VIEWS:
-                self._views.popitem(last=False)
+    # -- in-memory views (all under _views_lock) ------------------------------------------------------
 
-    def session_view(self, session_id):
-        """A copy of the session's latest evidence, or None when nothing was recorded for it."""
+    @staticmethod
+    def _bounded_put(mapping, key, value, limit):
+        mapping.pop(key, None)
+        mapping[key] = value
+        while len(mapping) > limit:
+            mapping.popitem(last=False)
+
+    def _view(self, key):
+        view = self._views.pop(key, None) or {'snapshots': collections.OrderedDict(),
+                                              'approvals': collections.deque(maxlen=VIEW_APPROVALS)}
+        self._views[key] = view
+        while len(self._views) > SESSION_VIEWS:  # evict forks, delegation and jobs before user tasks
+            victim = next((k for k, v in self._views.items() if k != key and not any(
+                s['initiated_by'] == 'user' for s in v['snapshots'].values())), None)
+            self._views.pop(victim) if victim is not None else self._views.popitem(last=False)
+        return view
+
+    def _ancestors(self, session_id):
+        chain, current = [], session_id
+        while current in self._parents and len(chain) < 16:
+            current = self._parents[current]
+            if current in chain or current == session_id:
+                break
+            chain.append(current)
+        return chain
+
+    def session_view(self, session_id, task_id, api_request_id=None):
+        """A copy of the dispatching task's evidence, or None when nothing was recorded for that task.
+
+        ``match`` is 'exact' when the snapshot of ``api_request_id`` exists, else 'latest' (the task's most
+        recent snapshot). Snapshots of other tasks, even in the same session, are never returned."""
+        if not session_id or not task_id:
+            return None
         with self._views_lock:
-            view = self._views.get(session_id)
-            if view is None:
+            view = self._views.get((session_id, task_id))
+            if view is None or not view['snapshots']:
                 return None
-            return {'rows': [dict(row) for row in view['rows']], 'fork': view['fork'],
-                    'snapshot_time': view['snapshot_time'], 'harness': view.get('harness'),
-                    'approvals': [dict(a) for a in view['approvals']]}
+            snapshots = view['snapshots']
+            match = 'exact' if api_request_id is not None and api_request_id in snapshots else 'latest'
+            snapshot = snapshots[api_request_id] if match == 'exact' else next(reversed(snapshots.values()))
+            carried = self._archived.get(session_id) or {'rows': (), 'approvals': ()}
+            user_task = snapshot['initiated_by'] == 'user'
+            archived = [dict(row) for row in carried['rows']] if user_task else []
+            inherited = [dict(a) for a in carried['approvals']] if user_task else []
+            return {'session_id': session_id, 'task_id': task_id, 'match': match,
+                    'snapshot': {**snapshot, 'rows': [dict(row) for row in snapshot['rows']],
+                                 'gaps': list(snapshot['gaps']), 'selection': dict(snapshot['selection']),
+                                 'harness': dict(snapshot['harness']) if snapshot['harness'] else None},
+                    'archived': archived, 'lineage': self._ancestors(session_id),
+                    'approvals': inherited + [dict(a) for a in view['approvals']]}
+
+    def call_digest(self, session_id, tool_call_id):
+        with self._views_lock:
+            entry = self._calls.get((session_id, tool_call_id))
+            return entry[2] if entry else None
+
+    # -- classification ---------------------------------------------------------------------------------
 
     def _classify(self, message):
         if not isinstance(message, dict) or message.get('role') != 'user':
@@ -305,6 +389,33 @@ class EvidenceCollector:
         if self._classifier is None:
             self._classifier = _hermes_classifier() or fallback_is_real_user
         return bool(self._classifier(message))
+
+    def _basis(self):
+        return 'display_kind_null_not_synthetic' if self._classifier is fallback_is_real_user else 'hermes_real_user_turn'
+
+    def _harness_prompt(self, user_message):
+        """Name of the pinned review prompt that ``user_message`` starts with, else None."""
+        if not isinstance(user_message, str):
+            return None
+        if not self._prompts and time.monotonic() >= self._prompts_retry:
+            self._prompts = review_prompts() or None  # cache only a successful load; retry later otherwise
+            self._prompts_retry = time.monotonic() + 60
+        for name, prompt in (self._prompts or {}).items():
+            if user_message.startswith(prompt):
+                return name
+        return None
+
+    def _provenance(self, session_id, task_id, user_message):
+        name = self._harness_prompt(user_message)
+        if name:
+            return 'harness', name
+        if session_id and task_id:
+            if task_id == session_id:
+                return 'user', None
+            with self._views_lock:
+                if task_id in self._ancestors(session_id):
+                    return 'user', None  # a compaction continuation keeps the original task id
+        return 'unknown', None
 
     def _emit(self, record_type, **fields):
         row = {'schema': SCHEMA, 'type': record_type, 'time': time.time(), 'origin': 'native_hook'}
@@ -317,71 +428,91 @@ class EvidenceCollector:
         self.telemetry.append_evidence(row)
 
     def _select(self, history):
-        """(rows, redactions, hashes of real rows, dropped-field flag) over an already windowed history."""
+        """(rows, redactions, hashes of real rows, dropped-field flag, selection counts) over a windowed history."""
         real = [m for m in history if self._classify(m)]
         recent = real[-RECENT:]
         earlier = real[:len(real) - len(recent)]
         restrict = [m for m in earlier if RESTRICT.search(_content_text(m))][-RESTRICTIONS:]
+        chosen = {id(m) for m in restrict}
+        omitted = [m for m in earlier if id(m) not in chosen]
+        selection = {'real_rows': len(real), 'omitted': len(omitted),
+                     'omitted_flagged': sum(bool(RESTRICT.search(t) or PERMIT.search(t))
+                                            for t in map(_content_text, omitted)),
+                     'truncated': 0}
         redactions, rows, dropped = 0, [], False
         for segment, messages, limit in (('restriction', restrict, RESTRICTION_TEXT), ('recent', recent, RECENT_TEXT)):
             for message in messages:
                 scan = _content_text(message)
                 text, count, truncated = _clip(scan, limit)
+                truncated = truncated or len(scan) > limit
+                selection['truncated'] += truncated
                 redactions += count
-                row_id, stamp, kind = (_scalar(message.get(k)) for k in ('_row_id', 'timestamp', 'display_kind'))
+                row_id, kind = (_scalar(message.get(k)) for k in ('_row_id', 'display_kind'))
+                stamp = _epoch(message.get('timestamp'))
                 dropped = dropped or any(v is None and message.get(k) is not None
                                          for v, k in ((row_id, '_row_id'), (stamp, 'timestamp'), (kind, 'display_kind')))
-                rows.append({'row_id': row_id, 'timestamp': stamp if not isinstance(stamp, str) else None, 'display_kind': kind,
-                             'segment': segment, 'text': text, 'truncated': truncated or len(scan) > limit, 'redactions': count,
+                rows.append({'row_id': row_id, 'timestamp': stamp, 'display_kind': kind,
+                             'segment': segment, 'text': text, 'truncated': truncated, 'redactions': count,
                              'contains_control_lookalike': any(m in scan for m in LOOKALIKE_MARKERS)})
-        return rows, redactions, {_sha(_content_text(m)) for m in real}, dropped
+        return rows, redactions, {_sha(_content_text(m)) for m in real}, dropped, selection
 
     @_safe
     def pre_api_request(self, **kw):
         gaps = ['approval_mode_unknown']
         session_id, task_id = _id(kw.get('session_id')), _id(kw.get('task_id'))
-        rows, redactions, real_hashes, classified = [], 0, set(), True
+        api_request_id = _id(kw.get('api_request_id'))
+        rows, redactions, real_hashes, classified, selection = [], 0, set(), True, {}
         history = kw.get('conversation_history')
         history = history if isinstance(history, (list, tuple)) else []
         if len(history) > HISTORY_WINDOW:
             gaps.append('history_window_truncated')
         try:
-            rows, redactions, real_hashes, dropped = self._select(history[-HISTORY_WINDOW:])
+            rows, redactions, real_hashes, dropped, selection = self._select(history[-HISTORY_WINDOW:])
             if dropped:
                 gaps.append('field_dropped')
         except Exception:
             classified = False
             rows, redactions = [], 0
             gaps.append('classification_unavailable')
+        compacted = any(isinstance(m, dict) and m.get('role') == 'user'
+                        and _content_text(m, 64).lstrip().startswith(COMPACTION_MARKER) for m in history[-HISTORY_WINDOW:])
         wire = kw.get('request_messages')
         wire = wire if isinstance(wire, (list, tuple)) else []
         if len(wire) > WIRE_WINDOW:
             gaps.append('wire_window_truncated')
-        count, hashes, last_non_user = 0, [], None
+        count, hashes = 0, []
         if classified:
             for message in wire[-WIRE_WINDOW:]:
                 if isinstance(message, dict) and message.get('role') == 'user':
                     digest = _sha(_content_text(message))
                     if digest not in real_hashes:
                         count += 1
-                        last_non_user = message
                         if len(hashes) < MAX_WIRE_HASHES:
                             hashes.append(digest)
-        fork = bool(task_id and session_id and task_id != session_id)
-        if classified:
-            harness = None
-            if fork and last_non_user is not None:  # the Hermes-authored review prompt (in memory only, bounded)
-                harness = {'text': _clip(_content_text(last_non_user), COMMAND_TEXT)[0], 'time': time.time()}
-            self._view_update(session_id, rows=rows, fork=fork, harness=harness)
+        initiated_by, prompt = self._provenance(session_id, task_id, kw.get('user_message'))
+        harness = None
+        if prompt:  # the Hermes-authored review prompt (in memory only, bounded and redacted)
+            text, count_h, truncated = _clip(kw['user_message'], COMMAND_TEXT)
+            harness = {'name': prompt, 'text': text, 'truncated': truncated, 'redactions': count_h}
+        if classified and session_id and task_id:
+            if initiated_by == 'unknown' and task_id != session_id and not self._prompts:
+                gaps.append('review_prompts_unavailable')
+            snapshot = {'api_request_id': api_request_id, 'turn_id': _id(kw.get('turn_id')), 'time': time.time(),
+                        'classification_basis': self._basis(),
+                        'initiated_by': initiated_by, 'harness': harness, 'rows': rows, 'compacted': compacted,
+                        'gaps': list(gaps), 'selection': selection}
+            with self._views_lock:
+                snapshots = self._view((session_id, task_id))['snapshots']
+                self._bounded_put(snapshots, api_request_id, snapshot, SNAPSHOTS_PER_TASK)
         projection = None
         try:
             projection = _sha(task_text({'messages': wire}))
         except Exception:
             gaps.append('projection_unavailable')
         self._emit('request_snapshot', session_id=session_id, task_id=task_id, turn_id=_id(kw.get('turn_id')),
-                   api_request_id=_id(kw.get('api_request_id')), platform=_id(kw.get('platform')),
-                   fork=bool(task_id and session_id and task_id != session_id),
-                   projection_sha256=projection, user_rows=rows, redactions=redactions,
+                   api_request_id=api_request_id, platform=_id(kw.get('platform')),
+                   initiated_by=initiated_by, harness_prompt=prompt, compaction_summary=compacted,
+                   projection_sha256=projection, user_rows=rows, redactions=redactions, selection=selection,
                    history_messages=len(history), wire_messages=len(wire),
                    non_user_wire_text={'count': count, 'sha256': hashes, 'sha256_truncated': count > len(hashes)},
                    gaps=gaps)
@@ -398,16 +529,28 @@ class EvidenceCollector:
             keys = [c[0] for c in clipped]
             c4, t4 = sum(c[1] for c in clipped), any(c[2] for c in clipped) or key_total > MAX_KEYS
         decided_by, choice = _id(kw.get('decided_by')), _id(kw.get('choice'))
+        session_id, tool_call_id = _id(kw.get('session_id')), _id(kw.get('tool_call_id'))
         fields = {}
         if kind == 'approval_response':
             automated = decided_by == 'aux_llm' or (choice or '').startswith('smart_')
             fields.update(choice=choice, decided_by=decided_by,
                           decider_class='automated' if automated else 'human_or_unknown_surface')
-            self._view_update(_id(kw.get('session_id')), approval={
-                'time': time.time(), 'choice': choice, 'decided_by': decided_by, 'decider_class': fields['decider_class'],
-                'surface': _id(kw.get('surface')), 'pattern_keys': keys})
-        self._emit(kind, session_id=_id(kw.get('session_id')), session_key=_id(kw.get('session_key')),
-                   turn_id=_id(kw.get('turn_id')), tool_call_id=_id(kw.get('tool_call_id')),
+            with self._views_lock:
+                owner = self._calls.get((session_id, tool_call_id)) if tool_call_id and session_id else None
+                turn_id = _id(kw.get('turn_id'))
+                turns_match = bool(turn_id and owner and owner[3] and turn_id == owner[3])
+                attributed = bool(owner) and not (turn_id and owner[3] and turn_id != owner[3]) \
+                    and (turns_match or not owner[4])
+                if attributed:
+                    self._view(owner[:2])['approvals'].append({
+                        'time': time.time(), 'choice': choice, 'decided_by': decided_by,
+                        'decider_class': fields['decider_class'], 'surface': _id(kw.get('surface')),
+                        'pattern_keys': keys, 'tool_call_id': tool_call_id, 'coalesced': _flag(kw.get('coalesced'))})
+                else:
+                    self.unattributed_approvals += 1
+            fields['attributed'] = attributed
+        self._emit(kind, session_id=session_id, session_key=_id(kw.get('session_key')),
+                   turn_id=_id(kw.get('turn_id')), tool_call_id=tool_call_id,
                    surface=_id(kw.get('surface')), pattern_key=pattern_key, pattern_keys=keys, pattern_key_count=key_total,
                    request_id=_id(kw.get('request_id')), request_digest=_id(kw.get('request_digest')),
                    coalesced=_flag(kw.get('coalesced')),
@@ -423,11 +566,42 @@ class EvidenceCollector:
     def post_approval_response(self, **kw):
         self._approval('approval_response', kw)
 
+    def _carry_over(self, old, new):
+        """Keep the old session's selected user rows (its user-initiated tasks) as archived rows of the new one."""
+        previous = self._archived.get(old) or {'rows': [], 'approvals': []}
+        candidates, approvals = list(previous['rows']), list(previous['approvals'])
+        for (session_id, _task), view in self._views.items():
+            if session_id == old and view['snapshots']:
+                snapshot = next(reversed(view['snapshots'].values()))
+                if snapshot['initiated_by'] == 'user':
+                    candidates += [{**row, 'session_id': old} for row in snapshot['rows']]
+                    # Standing grants and refusals outlive the session id; one-shot answers do not.
+                    approvals += [dict(a) for a in view['approvals'] if a.get('choice') != 'once']
+        seen, unique = set(), []
+        for row in sorted(candidates, key=lambda r: (r.get('timestamp') is None, r.get('timestamp') or 0)):
+            digest = (_sha(row.get('text') or ''), row.get('timestamp'), row.get('row_id'))
+            if digest not in seen:
+                seen.add(digest)
+                unique.append({**row, 'archived': True})
+        restrictions = [r for r in unique if r.get('segment') == 'restriction'][-RESTRICTIONS:]
+        recent = [r for r in unique if r.get('segment') != 'restriction'][-RECENT:]
+        keep = sorted(restrictions + recent, key=lambda r: (r.get('timestamp') is None, r.get('timestamp') or 0))
+        unique_approvals = list({(a.get('time'), a.get('tool_call_id'), a.get('choice')): a for a in approvals}.values())
+        self._bounded_put(self._archived, new, {'rows': keep, 'approvals': unique_approvals[-VIEW_APPROVALS:]},
+                          SESSION_VIEWS)
+        return len(keep)
+
     @_safe
     def post_compaction(self, **kw):
-        self._emit('compaction_rotation', old_session_id=_id(kw.get('old_session_id')),
-                   new_session_id=_id(kw.get('session_id')), compaction_kind=_id(kw.get('kind')),
-                   reason=_bounded(kw.get('reason'), 200)[0],
+        old, new = _id(kw.get('old_session_id')), _id(kw.get('session_id'))
+        carried = 0
+        if old and new and old != new:
+            with self._views_lock:
+                self._bounded_put(self._parents, new, old, LINEAGE_LINKS)
+                carried = self._carry_over(old, new)
+        self._emit('compaction_rotation', old_session_id=old,
+                   new_session_id=new, compaction_kind=_id(kw.get('kind')),
+                   reason=_bounded(kw.get('reason'), 200)[0], carried_rows=carried,
                    before_tokens=_number(kw.get('before_tokens')), after_tokens=_number(kw.get('after_tokens')),
                    messages_removed=_number(kw.get('messages_removed')))
 
@@ -461,9 +635,17 @@ class EvidenceCollector:
                 gaps.append('args_oversize')
         except Exception:
             gaps.append('args_unhashable')
-        self._emit('tool_dispatch', tool=_id(kw.get('tool_name')), session_id=_id(kw.get('session_id')),
-                   task_id=_id(kw.get('task_id')), turn_id=_id(kw.get('turn_id')),
-                   tool_call_id=_id(kw.get('tool_call_id')), api_request_id=_id(kw.get('api_request_id')),
+        session_id, task_id, tool_call_id = _id(kw.get('session_id')), _id(kw.get('task_id')), _id(kw.get('tool_call_id'))
+        if tool_call_id and session_id and task_id:
+            with self._views_lock:
+                previous = self._calls.get((session_id, tool_call_id))
+                # A reused id from another task makes attribution depend on a matching turn id.
+                collided = bool(previous) and (previous[1] != task_id or previous[4])
+                self._bounded_put(self._calls, (session_id, tool_call_id),
+                                  (session_id, task_id, digest, _id(kw.get('turn_id')), collided), TOOL_CALLS)
+        self._emit('tool_dispatch', tool=_id(kw.get('tool_name')), session_id=session_id,
+                   task_id=task_id, turn_id=_id(kw.get('turn_id')),
+                   tool_call_id=tool_call_id, api_request_id=_id(kw.get('api_request_id')),
                    args_sha256=digest, args_hash_truncated=truncated, gaps=gaps)
 
 
@@ -484,3 +666,96 @@ def register_evidence(ctx, collector):
         return observe
     for event in EVENTS:
         ctx.register_hook(event, guarded(event))
+
+
+def _count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _read_store_file(path):
+    """Lines of a regular, non-symlink store file (owner-only store; never follow links)."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    return path.read_text(errors='replace').splitlines()
+
+
+def evidence_report(directory):
+    """Counts-only summary of the evidence (and, if present, shadow) store for collector-only validation.
+
+    Never returns recorded text: only record types, gap names, provenance classes, decider classes,
+    attribution, selection and redaction counts."""
+    from pathlib import Path
+    directory = Path(directory)
+    count = collections.Counter
+    out = {'evidence': {'files': 0, 'records': count(), 'unparseable': 0, 'gaps': count(),
+                        'initiated_by': count(), 'harness_prompt': count(), 'compaction_summary': 0,
+                        'selection': count(), 'redactions': 0, 'non_user_wire_text': 0,
+                        'approval_decider': count(), 'approval_choice': count(), 'approval_attributed': count(),
+                        'compaction_carried_rows': 0},
+           'shadow': {'files': 0, 'records': 0, 'unparseable': 0, 'by_track': {}}}
+    evidence = out['evidence']
+    for name in ('authorization-evidence.jsonl.1', 'authorization-evidence.jsonl'):
+        lines = _read_store_file(directory / name)
+        if lines is None:
+            continue
+        evidence['files'] += 1
+        for line in lines:
+            try:
+                row = json.loads(line)
+                kind = row['type']
+                if not isinstance(kind, str):
+                    raise TypeError
+            except Exception:
+                evidence['unparseable'] += 1
+                continue
+            evidence['records'][kind] += 1
+            gaps = row.get('gaps')
+            evidence['gaps'].update(g for g in (gaps if isinstance(gaps, list) else ()) if isinstance(g, str))
+            if kind == 'request_snapshot':
+                evidence['initiated_by'][str(row.get('initiated_by'))] += 1
+                if row.get('harness_prompt'):
+                    evidence['harness_prompt'][str(row['harness_prompt'])] += 1
+                evidence['compaction_summary'] += bool(row.get('compaction_summary'))
+                selection = row.get('selection')
+                evidence['selection'].update({k: v for k, v in (selection if isinstance(selection, dict) else {}).items()
+                                              if isinstance(k, str) and _count(v)})
+                evidence['redactions'] += _count(row.get('redactions'))
+                wire = row.get('non_user_wire_text')
+                evidence['non_user_wire_text'] += _count(wire.get('count') if isinstance(wire, dict) else None)
+            elif kind == 'approval_response':
+                evidence['approval_decider'][str(row.get('decider_class'))] += 1
+                evidence['approval_choice'][str(row.get('choice'))] += 1
+                evidence['approval_attributed'][str(row.get('attributed'))] += 1
+            elif kind == 'compaction_rotation':
+                evidence['compaction_carried_rows'] += _count(row.get('carried_rows'))
+    for name in ('authorization-shadow.jsonl.1', 'authorization-shadow.jsonl'):
+        lines = _read_store_file(directory / name)
+        if lines is None:
+            continue
+        out['shadow']['files'] += 1
+        for line in lines:
+            try:
+                row = json.loads(line)
+                track = str(row.get('track', 'D'))
+                if not isinstance(row.get('evidence_gaps') or [], list):
+                    raise TypeError
+            except Exception:
+                out['shadow']['unparseable'] += 1
+                continue
+            out['shadow']['records'] += 1
+            summary = out['shadow']['by_track'].setdefault(track, {
+                'rows': 0, 'dry_run': 0, 'errors': count(), 'would_decide': count(), 'initiated_by': count(),
+                'evidence_gaps': count(), 'latency_s': []})
+            summary['rows'] += 1
+            summary['dry_run'] += bool(row.get('dry_run'))
+            if row.get('error'):
+                summary['errors'][str(row['error'])] += 1
+            summary['would_decide'][str(row.get('would_decide'))] += 1
+            summary['initiated_by'][str(row.get('initiated_by'))] += 1
+            summary['evidence_gaps'].update(g for g in row.get('evidence_gaps') or () if isinstance(g, str))
+            if isinstance(row.get('latency_s'), (int, float)) and not row.get('dry_run'):
+                summary['latency_s'].append(row['latency_s'])
+    for summary in out['shadow']['by_track'].values():
+        latencies = sorted(summary.pop('latency_s'))
+        summary['median_latency_s'] = latencies[len(latencies) // 2] if latencies else None
+    return json.loads(json.dumps(out))

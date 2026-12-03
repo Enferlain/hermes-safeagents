@@ -4,7 +4,19 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ## [Unreleased]
 
+### Fixed
+
+- Evidence collector and shadow scorer, pre-enablement review (OpenSpec `shadow-evidence-isolation`; hermes-safeagents-8q6, -zu3, -cph, -80b). Evidence and shadow row schemas move to 2; neither has been deployed.
+  - **Task isolation.** Evidence is kept per (session, task) and per API request. A background-review fork, which shares its parent's session id, can no longer replace the parent's snapshot, its harness prompt or its approvals.
+  - **Approval attribution.** Approvals are attributed through the `tool_call_id` seen at `pre_tool_call`.
+  - **Provenance.** It no longer comes from `task_id != session_id` (22% of recorded tool events: forks, `sa-*` delegation, `cron:*`, compaction continuations). `harness` requires the request's user message to start with a pinned Hermes review prompt; unknown provenance renders as unverified context.
+  - **Approval rendering.** Non-answers, coalesced one-shot replays and one-shot answers for other calls are no longer rendered as human approvals.
+  - **Compaction.** Compaction carries earlier instructions forward as archived.
+  - **Missing evidence.** The shadow builds a contract envelope with explicit gaps, rendered by a verbatim port of the benchmark's `structured_state`. Parity is tested over all compiled benchmark cases for tracks C and D.
+
 ### Added
+
+- Shadow tracks C and D, both on by default (`HERMES_SAFEAGENTS_SHADOW_TRACKS`), with per-track thresholds and a dry run (`HERMES_SAFEAGENTS_SHADOW_DRY_RUN=1`). A counts-only `observe.py evidence-report` supports collector-only validation.
 
 - Opt-in dispatch-time shadow scorer (`HERMES_SAFEAGENTS_SHADOW=1`; requires the evidence collector). For every tool call it records what the evidence-aware authorization decision would have been: the safeagents-eval benchmark's structured evidence plus the dedicated ALLOW/ASK/DENY question, byte-identical to the benchmark renderer. It never emits a directive. The hook only enqueues; a background worker queries a loopback-only decision model with a timeout. Rows go to `authorization-shadow.jsonl` through the shared hardened writer. The collector keeps a bounded 64-session in-memory view for it.
 

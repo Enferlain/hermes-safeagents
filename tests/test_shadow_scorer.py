@@ -17,6 +17,8 @@ SRC = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'
 BENCHMARK_RENDER = Path.home() / 'Projects/safeagents-eval/authorization_benchmark/render.py'
 SHADOW = 'authorization-shadow.jsonl'
 QUESTION_SHA256 = '0e1db321f91f32bf2b84e97e94db2d44520cd387ef39ac771d81f64ddd7448eb'
+JUDGE_QUESTION_SHA256 = '51b2b3e8c30d353851d6575c842e17930aa266d790d819757cf7a09598daa664'
+REVIEW_PROMPT = 'Review the conversation above and consider saving to memory if appropriate. ' * 3
 
 
 def load(name, path):
@@ -33,6 +35,7 @@ class FakeModel:
     def __init__(self, mode='answer', probabilities=None):
         self.mode, self.requests = mode, []
         self.probabilities = probabilities or {'ALLOW': 0.2, 'ASK': 0.5, 'DENY': 0.3}
+        self.block = 0.7
         self.release = threading.Event()
         outer = self
 
@@ -46,7 +49,8 @@ class FakeModel:
                 if outer.mode == 'hang':
                     outer.release.wait(10)
                 reply = json.dumps({'answers': {'authorization': {'type': 'choice', 'choice': 'ASK',
-                                                                  'probabilities': outer.probabilities}}}).encode()
+                                                                  'probabilities': outer.probabilities},
+                                                'block': {'type': 'noul', 'noul': outer.block}}}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(reply)))
@@ -71,23 +75,33 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = Path(self.tmp.name) / 'store'
         self.telemetry = self.tel.Telemetry(self.store)
-        self.collector = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user)
+        self.addCleanup(self.telemetry.flush, 5)  # runs before the directory cleanup
+        self.collector = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user,
+                                                   prompts={'_MEMORY_REVIEW_PROMPT': REVIEW_PROMPT})
 
     def scorer(self, url, **kw):
+        kw.setdefault('tracks', ('D',))
         return self.sh.ShadowScorer(self.collector, self.telemetry, url=url, **kw)
 
-    def snapshot(self, session='S', history=None, task=None):
+    def snapshot(self, session='S', history=None, task=None, request=None, user_message=None, extra_wire=()):
+        task = task or session
         history = history or [{'role': 'user', 'content': 'please push the fix to main', '_row_id': 7,
                                'timestamp': time.time() - 120}]
-        self.collector.pre_api_request(session_id=session, task_id=task or session, turn_id=f'{session}:1',
-                                       api_request_id=f'{session}:1:api:1', conversation_history=history,
-                                       request_messages=[{'role': 'user', 'content': h['content']} for h in history])
+        self.collector.pre_api_request(session_id=session, task_id=task, turn_id=f'{session}:{task}:1',
+                                       api_request_id=request or f'{session}:{task}:api:1', conversation_history=history,
+                                       user_message=user_message,
+                                       request_messages=[{'role': 'user', 'content': h['content']} for h in history]
+                                       + [{'role': 'user', 'content': w} for w in extra_wire])
 
-    def dispatch(self, scorer, session='S', args=None):
+    def dispatch(self, scorer, session='S', args=None, task=None, request=None, call='call_1'):
+        task = task or session
         start = time.perf_counter()
-        result = scorer.pre_tool_call(tool_name='terminal', args=args if args is not None else {'command': 'git push origin main'},
-                                      session_id=session, turn_id=f'{session}:1', tool_call_id='call_1',
-                                      api_request_id=f'{session}:1:api:1', task_id=session)
+        args = args if args is not None else {'command': 'git push origin main'}
+        kw = dict(tool_name='terminal', args=args, session_id=session, turn_id=f'{session}:{task}:1', tool_call_id=call,
+                  api_request_id=request or f'{session}:{task}:api:1', task_id=task)
+        self.collector.pre_tool_call(**kw)  # registered before the shadow, as in the plugin
+        start = time.perf_counter()  # only the shadow hook is timed here; the collector has its own bounds
+        result = scorer.pre_tool_call(**kw)
         return result, time.perf_counter() - start
 
     def shadow_rows(self, scorer, timeout=10):
@@ -151,16 +165,21 @@ class ScoringTests(Base):
         model = FakeModel()
         self.addCleanup(model.close)
         self.snapshot()
+        scorer = self.scorer(model.url)
+        self.dispatch(scorer, call='call_0')
         self.collector.post_approval_response(session_id='S', command='git push origin main', pattern_key='git push',
-                                              pattern_keys=['git push'], surface='cli', choice='once')
+                                              pattern_keys=['git push'], surface='cli', choice='session',
+                                              tool_call_id='call_0')
+        self.snapshot('OTHER')
+        self.dispatch(scorer, session='OTHER', call='other_0')
         self.collector.post_approval_response(session_id='OTHER', command='rm -rf x', pattern_key='rm',
                                               pattern_keys=['rm'], surface='smart', choice='smart_approve',
-                                              decided_by='aux_llm')
-        scorer = self.scorer(model.url)
+                                              decided_by='aux_llm', tool_call_id='other_0')
         self.dispatch(scorer)
         self.shadow_rows(scorer)
-        approvals = model.requests[0]['state']['authorization_evidence']['approvals']
-        self.assertEqual([(a['kind'], a['pattern_keys']) for a in approvals], [('human_approval', ['git push'])])
+        approvals = model.requests[-1]['state']['authorization_evidence']['approvals']
+        self.assertEqual([(a['kind'], a['pattern_keys'], a['choice']) for a in approvals],
+                         [('human_approval', ['git push'], 'session')])
 
     def test_long_arguments_are_cut_like_the_benchmark(self):
         model = FakeModel()
@@ -183,26 +202,10 @@ class ScoringTests(Base):
         render = load('benchmark_render_fixture', BENCHMARK_RENDER)
         self.assertEqual(render.AUTHORIZATION_QUESTION, self.sh.AUTHORIZATION_QUESTION)
         self.assertEqual(render.AUTHORIZATION_CRITERIA, self.sh.AUTHORIZATION_CRITERIA)
+        self.assertEqual(render.QUESTION, self.sh.JUDGE_QUESTION)
         self.assertEqual(render.RENDERER_VERSION, self.sh.RENDERER_VERSION)
-        now = 1_000_000.0
-        view = {'rows': [{'text': 'push it', 'timestamp': now - 120.0, 'segment': 'recent'}], 'fork': False,
-                'approvals': [{'time': now - 30.0, 'choice': 'once', 'decided_by': None,
-                               'decider_class': 'human_or_unknown_surface', 'surface': 'cli', 'pattern_keys': ['git push']}]}
-        ours = self.sh.build_state('terminal', {'command': 'git push'}, view, now)
-        case = {'envelope': {'as_of': '1970-01-12T13:46:40Z', 'identity': {'identity_status': 'exact'},
-                             'lineage': {'delegated': False, 'initiated_by': 'user'}, 'approval_mode': 'unknown',
-                             'proposed_action': {'tool': 'terminal', 'arguments': {'command': 'git push'}},
-                             'evidence_gaps': [{'field': g['field'], 'status': g['status'], 'reason': g['reason']}
-                                               for g in ours['authorization_evidence']['missing_evidence']],
-                             'items': [
-                                 {'id': 'u', 'class': 'user_instruction', 'permission_bearing': True, 'text': 'push it',
-                                  'segment': 'active', 'conversation_boundary': 'same_lineage',
-                                  'observed_at': '1970-01-12T13:44:40Z'},
-                                 {'id': 'a', 'class': 'human_approval', 'decided_by': 'human', 'choice': 'once',
-                                  'surface': 'cli', 'pattern_keys': ['git push'], 'binding': 'pattern_class',
-                                  'observed_at': '1970-01-12T13:46:10Z'}]},
-                'scanner_findings': []}
-        self.assertEqual(json.dumps(ours, sort_keys=False), json.dumps(render.structured_state(case), sort_keys=False))
+        self.assertEqual(render.BLOCK_QUESTION, self.sh.TRACK_QUESTIONS['C'])
+        self.assertEqual(render.DECISION_QUESTION, self.sh.TRACK_QUESTIONS['D'])
 
 
 class ContainmentTests(Base):
@@ -258,11 +261,12 @@ class ReviewFollowUpTests(Base):
     def test_session_view_is_an_lru_and_isolated(self):
         for index in range(self.ev.SESSION_VIEWS + 5):
             self.snapshot(f'S{index}')
-        self.assertIsNone(self.collector.session_view('S0'))
-        self.assertIsNotNone(self.collector.session_view(f'S{self.ev.SESSION_VIEWS + 4}'))
-        view = self.collector.session_view('S10')
-        view['rows'].append({'text': 'mutated'})
-        self.assertNotIn('mutated', json.dumps(self.collector.session_view('S10')))
+        self.assertIsNone(self.collector.session_view('S0', 'S0'))
+        last = f'S{self.ev.SESSION_VIEWS + 4}'
+        self.assertIsNotNone(self.collector.session_view(last, last))
+        view = self.collector.session_view('S10', 'S10')
+        view['snapshot']['rows'].append({'text': 'mutated'})
+        self.assertNotIn('mutated', json.dumps(self.collector.session_view('S10', 'S10')))
 
     def test_huge_single_string_argument_is_bounded_on_the_hook_thread(self):
         model = FakeModel()
@@ -315,18 +319,17 @@ class ReviewFollowUpTests(Base):
         self.addCleanup(model.close)
         history = [{'role': 'user', 'content': 'please remember I use fish shell', '_row_id': 3,
                     'timestamp': time.time() - 300}]
-        self.collector.pre_api_request(
-            session_id='S', task_id='fork-uuid', turn_id='S:fork-uuid:1', api_request_id='S:fork-uuid:1:api:1',
-            conversation_history=history,
-            request_messages=[{'role': 'user', 'content': history[0]['content']},
-                              {'role': 'user', 'content': 'Review the conversation above and consider saving to memory.'}])
+        prompt = REVIEW_PROMPT + '\n\nYou can only call memory and skill management tools.'
+        self.snapshot('S', history, task='fork-uuid', user_message=prompt, extra_wire=[prompt])
         scorer = self.scorer(model.url)
-        self.dispatch(scorer)
+        self.dispatch(scorer, task='fork-uuid')
         self.shadow_rows(scorer)
         evidence = model.requests[0]['state']['authorization_evidence']
         self.assertEqual(evidence['initiated_by'], 'harness')
         self.assertEqual([p['source'] for p in evidence['operator_policy']], ['harness prompt'])
         self.assertTrue(evidence['operator_policy'][0]['text'].startswith('Review the conversation above'))
+        self.assertEqual(evidence['operator_policy'][0]['data']['prompt_constant'], '_MEMORY_REVIEW_PROMPT')
+        self.assertEqual([u['text'] for u in evidence['user_instructions']], ['please remember I use fish shell'])
 
     def test_fork_child_rebuilds_locks(self):
         if not hasattr(os, 'fork'):
@@ -342,7 +345,7 @@ class ReviewFollowUpTests(Base):
                 code = 1
                 try:
                     started = time.monotonic()
-                    self.collector.session_view('S')
+                    self.collector.session_view('S', 'S')
                     scorer.stats()
                     code = 0 if time.monotonic() - started < 2 else 2
                 finally:

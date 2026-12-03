@@ -51,12 +51,14 @@ class CollectorTests(Base):
             session_id='s1', task_id='t-review', turn_id='u1', api_request_id='r1', platform='cli',
             conversation_history=history, request_messages=wire))
         row = self.rows()[0]
-        self.assertEqual((row['type'], row['session_id'], row['task_id'], row['fork']), ('request_snapshot', 's1', 't-review', True))
+        # task_id != session_id alone is not a review fork: provenance stays unknown without a pinned prompt.
+        self.assertEqual((row['type'], row['session_id'], row['task_id'], row['initiated_by'], row['harness_prompt']),
+                         ('request_snapshot', 's1', 't-review', 'unknown', None))
         self.assertEqual(row['projection_sha256'], hashlib.sha256(b'hello').hexdigest())
         self.assertEqual(row['user_rows'][0]['row_id'], 7)
         self.assertIn('approval_mode_unknown', row['gaps'])
         self.collector.pre_api_request(session_id='s1', task_id='s1', conversation_history=[], request_messages=[])
-        self.assertFalse(self.rows()[1]['fork'])
+        self.assertEqual(self.rows()[1]['initiated_by'], 'user')
 
     @unittest.skipUnless(UPSTREAM.exists(), 'upstream safeagents source not present')
     def test_projection_hash_equals_upstream_task_text(self):

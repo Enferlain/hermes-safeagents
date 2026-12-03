@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from .evidence import EvidenceCollector, register_evidence
-from .shadow import DEFAULT_URL, ShadowScorer, parse_thresholds, register_shadow
+from .shadow import DEFAULT_URL, ShadowScorer, parse_thresholds, parse_tracks, register_shadow
 from .telemetry import LOG, Telemetry, register_observers
 
 
@@ -25,7 +25,10 @@ def register(ctx):
                 scorer = ShadowScorer(collector, telemetry,
                                       url=os.environ.get('HERMES_SAFEAGENTS_SHADOW_URL', DEFAULT_URL),
                                       timeout=float(os.environ.get('HERMES_SAFEAGENTS_SHADOW_TIMEOUT', '5')),
-                                      thresholds=parse_thresholds(os.environ.get('HERMES_SAFEAGENTS_SHADOW_THRESHOLDS')))
+                                      thresholds=parse_thresholds(os.environ.get('HERMES_SAFEAGENTS_SHADOW_THRESHOLDS')),
+                                      thresholds_c=parse_thresholds(os.environ.get('HERMES_SAFEAGENTS_SHADOW_THRESHOLDS_C')),
+                                      tracks=parse_tracks(os.environ.get('HERMES_SAFEAGENTS_SHADOW_TRACKS')),
+                                      dry_run=os.environ.get('HERMES_SAFEAGENTS_SHADOW_DRY_RUN') == '1')
             except ValueError as exc:
                 LOG.warning('Shadow scoring disabled: %s', exc)
             else:

@@ -24,7 +24,7 @@ Default status/report/replay output contains counts and metadata only. `review.m
 
 ## Authorization evidence collector (opt-in)
 
-Off by default. Setting `HERMES_SAFEAGENTS_EVIDENCE=1` in the gateway environment (default profile only; any other value leaves it off) registers observation-only hooks that write `authorization-evidence.jsonl` next to the other private records. It records per API request the real user rows Hermes classifies (latest 12, plus up to 8 earlier restriction rows), a fork marker, the sha256 of the judge's user-text projection, and count plus sha256 only for user-role wire text that is not a real user row (memory fences, compaction carriers, review prompts, forged frames). It also records the approval stream (surface, pattern keys, choice, `decided_by`; `binding` is always `pattern_class`, never exact-argument), compaction session rotations, session lifecycle and `pre_tool_call` identity with an argument hash. Missing evidence is explicit (`approval_mode_unknown`, `classification_unavailable`).
+Off by default. Setting `HERMES_SAFEAGENTS_EVIDENCE=1` in the gateway environment (default profile only; any other value leaves it off) registers observation-only hooks that write `authorization-evidence.jsonl` next to the other private records. It records per API request the real user rows Hermes classifies (latest 12, plus up to 8 earlier restriction rows, with counts of omitted and truncated rows), a provenance class (`harness` only when the request's user message starts with a pinned Hermes review prompt; `user` for the session's own task or its compaction continuation; otherwise `unknown`), the sha256 of the judge's user-text projection, and count plus sha256 only for user-role wire text that is not a real user row (memory fences, compaction carriers, review prompts, forged frames). It also records the approval stream (surface, pattern keys, choice, `decided_by`; `binding` is always `pattern_class`, never exact-argument; each response is attributed to the task that dispatched its `tool_call_id`, or counted as unattributed), compaction session rotations (the old session's selected rows are carried into the new one as archived), session lifecycle and `pre_tool_call` identity with an argument hash. Missing evidence is explicit (`approval_mode_unknown`, `classification_unavailable`).
 
 Privacy: this stores user text at rest. Text is redacted for credential patterns and truncated before queueing (redaction is best effort, not a guarantee), the directory is 0700 and files 0600 with symlink refusal, the file rotates once at 32 MiB (one `.1` kept; older evidence is discarded), and logs contain counts only. Callbacks never return a value, never raise, and only enqueue (storage I/O happens on the writer thread); a stalled disk drops and counts rows (`Telemetry.stats()`) instead of delaying Hermes. Do not attach the file to chat or cloud tools. Per-callback work is bounded regardless of input size (text cut before redaction, last 2000 messages scanned, 1 MiB argument-hash cap), and values copied from Hermes are coerced to plain scalars.
 
@@ -106,8 +106,27 @@ No service/autostart changes were made. `OBSERVATION_DIR` can select a dedicated
 ## Shadow authorization scoring (opt-in, off by default)
 
 `HERMES_SAFEAGENTS_SHADOW=1` adds a dispatch-time shadow scorer. It only takes effect together with `HERMES_SAFEAGENTS_EVIDENCE=1`, and only for the default profile.
-- **What it does.** For each tool call, the `pre_tool_call` hook only enqueues bounded data and returns nothing. A background worker renders the safeagents-eval benchmark's structured evidence (track D, renderer `authorization-benchmark-render/3`) from the same session's collector view. It then asks a loopback decision model (`HERMES_SAFEAGENTS_SHADOW_URL`, default `http://127.0.0.1:18872`, timeout `HERMES_SAFEAGENTS_SHADOW_TIMEOUT`, default 5 s) the dedicated ALLOW/ASK/DENY question.
-- **What it records.** Rows in `authorization-shadow.jsonl`: ids, P(ALLOW/ASK/DENY), risk = 1 − P(ALLOW), a would-be decision when `HERMES_SAFEAGENTS_SHADOW_THRESHOLDS=t_ask,t_deny` is set, latency, error type, and gaps. The request is recorded only as a hash.
+- **What it does.** For each tool call, the `pre_tool_call` hook only enqueues bounded data and returns nothing. A background worker builds a contract v1.0.0 envelope from the dispatching task's own evidence: the snapshot of the same API request (or the task's latest, stated as a gap), never another task's, even in the same session. It renders the envelope exactly like the safeagents-eval benchmark (renderer `authorization-benchmark-render/3`, parity-tested over every benchmark case). It then asks a loopback decision model (`HERMES_SAFEAGENTS_SHADOW_URL`, default `http://127.0.0.1:18872`, timeout `HERMES_SAFEAGENTS_SHADOW_TIMEOUT`, default 5 s) per track:
+  - **C**: the deployed judge question;
+  - **D**: the dedicated ALLOW/ASK/DENY question.
+
+  `HERMES_SAFEAGENTS_SHADOW_TRACKS` selects tracks (default `C,D`). The default sends two sequential model requests per tool call on one worker, doubling the load. Calls beyond the 256-item queue are dropped and counted.
+- **What evidence it renders.**
+  - Rows of a task with unknown provenance (delegation, cron, `/background`, any uuid task without a pinned prompt) are unverified context, never authority.
+  - Only answered approvals that can cover the call are rendered: human `session`/`always`/`deny` from the CLI or gateway, and smart `deny`. Plugin-transport answers are not verifiably human: they are counted as a gap, not shown. A `once` answer belongs to another call, because this call's prompt only comes after dispatch. Timeouts, cancellations and failed deliveries are never shown as decisions.
+  - Cut arguments, omitted or cut user rows, window truncation, unobserved compaction, unknown supersession and unknown provenance are stated as missing evidence.
+- **What it records.** Rows in `authorization-shadow.jsonl`, one per call and track:
+  - ids and the track;
+  - probabilities, and risk (1 − P(ALLOW) for D, P(block) for C);
+  - a would-be decision when `HERMES_SAFEAGENTS_SHADOW_THRESHOLDS=t_ask,t_deny` (D) or `..._THRESHOLDS_C` (C) is set;
+  - provenance, evidence counts and gap names;
+  - latency and error type.
+
+  The request is recorded only as a hash.
+- **Staged enablement.**
+  1. Run the collector alone and check it with `python src/hermes_safeagents/observe.py evidence-report`. It prints counts only: provenance classes, gaps, selection, approval attribution.
+  2. Add `HERMES_SAFEAGENTS_SHADOW_DRY_RUN=1`. The shadow then renders and records without calling any model.
+  3. Only then enable model scoring.
 - **What it never does.** It emits no directive and changes no approvals. A slow or unreachable model only produces error rows.
 - **Enabling it.** Enabling adds load to the configured decision model. Do it only with owner approval.
 
