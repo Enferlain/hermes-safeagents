@@ -1,6 +1,7 @@
 # Exact publication allowlist. New files require deliberate review.
 # Exclusions do not delete or relocate local data.
 /*
+!/openspec/
 !/.gitattributes
 !/.github/
 !/.gitignore
@@ -36,6 +37,7 @@
 !/src/hermes_safeagents/dashboard/
 !/src/hermes_safeagents/desktop/
 !/src/hermes_safeagents/decision_models.py
+!/src/hermes_safeagents/evidence.py
 !/src/hermes_safeagents/gguf_metadata.py
 !/src/hermes_safeagents/identity.py
 !/src/hermes_safeagents/judge_adapter.py
@@ -87,3 +89,32 @@ src/hermes_safeagents/private-observation/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# OpenSpec: only reviewed planning artifacts publish.
+/openspec/*
+!/openspec/config.yaml
+!/openspec/specs/
+!/openspec/changes/
+/openspec/specs/**
+!/openspec/specs/**/
+!/openspec/specs/.gitkeep
+!/openspec/specs/**/spec.md
+/openspec/changes/**
+!/openspec/changes/**/
+!/openspec/changes/archive/.gitkeep
+!/openspec/changes/*/.openspec.yaml
+!/openspec/changes/*/proposal.md
+!/openspec/changes/*/design.md
+!/openspec/changes/*/tasks.md
+!/openspec/changes/*/specs/**/spec.md
+!/openspec/changes/archive/*/.openspec.yaml
+!/openspec/changes/archive/*/proposal.md
+!/openspec/changes/archive/*/design.md
+!/openspec/changes/archive/*/tasks.md
+!/openspec/changes/archive/*/specs/**/spec.md
+/openspec/specs/spec.md
+/openspec/changes/archive/.openspec.yaml
+/openspec/changes/archive/proposal.md
+/openspec/changes/archive/design.md
+/openspec/changes/archive/tasks.md
+/openspec/changes/archive/specs/

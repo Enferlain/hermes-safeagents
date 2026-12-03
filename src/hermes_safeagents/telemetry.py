@@ -47,6 +47,8 @@ def observed_route(base_url, api_mode):
 _INSTANCES = weakref.WeakSet()
 EXIT_FLUSH_SECONDS = 1.0
 DROP_LOG_EVERY = 1000
+EVIDENCE_FILE = 'authorization-evidence.jsonl'
+EVIDENCE_CAP_BYTES = 32 * 1024 * 1024
 
 
 def _after_fork_in_child():
@@ -83,6 +85,7 @@ class Telemetry:
     def __init__(self, directory, queue_limit=None):
         self.directory = Path(directory)
         self._queue_limit = queue_limit or self.QUEUE_LIMIT
+        self.evidence_cap_bytes = EVIDENCE_CAP_BYTES
         self._reset_after_fork()
         _INSTANCES.add(self)
 
@@ -116,6 +119,9 @@ class Telemetry:
                 count = self.dropped
             if count == 1 or count % DROP_LOG_EVERY == 0:
                 LOG.warning('Security observation queue full; %d row(s) dropped so far', count)
+
+    def append_evidence(self, row):
+        self._append(EVIDENCE_FILE, row)
 
     def _ensure_writer(self):
         if self._writer_pid != os.getpid():
@@ -160,6 +166,8 @@ class Telemetry:
         self.directory.chmod(0o700)
         data = (json.dumps(row, allow_nan=False) + '\n').encode()
         with self.lock:
+            if name == EVIDENCE_FILE:
+                self._rotate_if_needed(self.directory / name, len(data))
             fd = os.open(self.directory / name, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'ab') as stream:
                 info = os.fstat(stream.fileno())
@@ -169,6 +177,20 @@ class Telemetry:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+
+    def _rotate_if_needed(self, path, incoming):
+        # Writer thread only. Keeps at most one previous file (<name>.1); symlinks and non-regular
+        # targets are never rotated (the checked open below then refuses them).
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return
+        if info.st_size > 0 and info.st_size + incoming > self.evidence_cap_bytes:
+            rotated = path.with_name(path.name + '.1')
+            os.replace(path, rotated)
+            os.chmod(rotated, 0o600, follow_symlinks=False)
 
     def pre_api_request(self, *, session_id='', turn_id='', api_request_id='', provider='', base_url='', api_mode='', **_private):
         if not identifier(session_id):

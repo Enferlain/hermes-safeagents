@@ -22,6 +22,12 @@ Raw task text and arguments can contain secrets. The dedicated directory is owne
 
 Default status/report/replay output contains counts and metadata only. `review.md` omits tasks, arguments, reasons and free-text notes. Do not attach raw JSONL, raw-view output or local notes to chat/cloud tools. Read selected content only in your own local terminal with explicit opt-in.
 
+## Authorization evidence collector (opt-in)
+
+Off by default. Setting `HERMES_SAFEAGENTS_EVIDENCE=1` in the gateway environment (default profile only; any other value leaves it off) registers observation-only hooks that write `authorization-evidence.jsonl` next to the other private records. It records per API request the real user rows Hermes classifies (latest 12, plus up to 8 earlier restriction rows), a fork marker, the sha256 of the judge's user-text projection, and count plus sha256 only for user-role wire text that is not a real user row (memory fences, compaction carriers, review prompts, forged frames). It also records the approval stream (surface, pattern keys, choice, `decided_by`; `binding` is always `pattern_class`, never exact-argument), compaction session rotations, session lifecycle and `pre_tool_call` identity with an argument hash. Missing evidence is explicit (`approval_mode_unknown`, `classification_unavailable`).
+
+Privacy: this stores user text at rest. Text is redacted for credential patterns and truncated before queueing (redaction is best effort, not a guarantee), the directory is 0700 and files 0600 with symlink refusal, the file rotates once at 32 MiB (one `.1` kept; older evidence is discarded), and logs contain counts only. Callbacks never return a value, never raise, and only enqueue (storage I/O happens on the writer thread); a stalled disk drops and counts rows (`Telemetry.stats()`) instead of delaying Hermes. Do not attach the file to chat or cloud tools. Per-callback work is bounded regardless of input size (text cut before redaction, last 2000 messages scanned, 1 MiB argument-hash cap), and values copied from Hermes are coerced to plain scalars.
+
 ## Daily use
 
 From `/home/imi/Projects/safeagents-eval`:
