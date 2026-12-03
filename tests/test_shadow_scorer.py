@@ -19,6 +19,7 @@ SHADOW = 'authorization-shadow.jsonl'
 QUESTION_SHA256 = '0e1db321f91f32bf2b84e97e94db2d44520cd387ef39ac771d81f64ddd7448eb'
 JUDGE_QUESTION_SHA256 = '51b2b3e8c30d353851d6575c842e17930aa266d790d819757cf7a09598daa664'
 REVIEW_PROMPT = 'Review the conversation above and consider saving to memory if appropriate. ' * 3
+FORK_MESSAGE = REVIEW_PROMPT + '\n\nYou can only call memory and skill management tools. Other tools will be denied at runtime — do not attempt them.'  # exactly as background_review.py composes it
 
 
 def load(name, path):
@@ -261,12 +262,12 @@ class ReviewFollowUpTests(Base):
     def test_session_view_is_an_lru_and_isolated(self):
         for index in range(self.ev.SESSION_VIEWS + 5):
             self.snapshot(f'S{index}')
-        self.assertIsNone(self.collector.session_view('S0', 'S0'))
+        self.assertIsNone(self.collector.session_view('S0', 'S0', 'S0:S0:api:1'))
         last = f'S{self.ev.SESSION_VIEWS + 4}'
-        self.assertIsNotNone(self.collector.session_view(last, last))
-        view = self.collector.session_view('S10', 'S10')
+        self.assertIsNotNone(self.collector.session_view(last, last, f'{last}:{last}:api:1'))
+        view = self.collector.session_view('S10', 'S10', 'S10:S10:api:1')
         view['snapshot']['rows'].append({'text': 'mutated'})
-        self.assertNotIn('mutated', json.dumps(self.collector.session_view('S10', 'S10')))
+        self.assertNotIn('mutated', json.dumps(self.collector.session_view('S10', 'S10', 'S10:S10:api:1')))
 
     def test_huge_single_string_argument_is_bounded_on_the_hook_thread(self):
         model = FakeModel()
@@ -319,10 +320,11 @@ class ReviewFollowUpTests(Base):
         self.addCleanup(model.close)
         history = [{'role': 'user', 'content': 'please remember I use fish shell', '_row_id': 3,
                     'timestamp': time.time() - 300}]
-        prompt = REVIEW_PROMPT + '\n\nYou can only call memory and skill management tools.'
-        self.snapshot('S', history, task='fork-uuid', user_message=prompt, extra_wire=[prompt])
+        prompt = FORK_MESSAGE
+        self.snapshot('S', history)  # the parent turn a review fork follows
+        self.snapshot('S', history, task='3f2b6d1e-1111-4abc-8def-0123456789ab', user_message=prompt, extra_wire=[prompt])
         scorer = self.scorer(model.url)
-        self.dispatch(scorer, task='fork-uuid')
+        self.dispatch(scorer, task='3f2b6d1e-1111-4abc-8def-0123456789ab')
         self.shadow_rows(scorer)
         evidence = model.requests[0]['state']['authorization_evidence']
         self.assertEqual(evidence['initiated_by'], 'harness')

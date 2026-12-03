@@ -79,13 +79,15 @@ def main(argv=None, *, store_factory=None):
         show_args.add_argument('--include-content', action='store_true')
         report_store = commands.add_parser('evidence-report')
         report_store.add_argument('--store', dest='evidence_store', help='evidence store directory (default: --store)')
+        report_store.add_argument('--agent-log', action='append', default=[],
+                                  help='Hermes agent log(s) to cross-check harness provenance against review turns')
         args = parser.parse_args(argv)
         if args.command == 'evidence-report':  # collector-only validation: counts, never recorded text
             import importlib.util
             spec = importlib.util.spec_from_file_location('_observation_evidence', Path(__file__).with_name('evidence.py'))
             evidence = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(evidence)
-            print(json.dumps(evidence.evidence_report(args.evidence_store or args.store), sort_keys=True, allow_nan=False))
+            print(json.dumps(evidence.evidence_report(args.evidence_store or args.store, args.agent_log), sort_keys=True, allow_nan=False))
             return 0
         if store_factory is None:
             from observation import Store

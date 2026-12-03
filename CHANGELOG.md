@@ -6,6 +6,18 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Fixed
 
+- Collector-trial readiness (OpenSpec `collector-trial-readiness`; hermes-safeagents-wc0):
+  - The `pre_tool_call` digest copy is bounded in total, not just per string. It walks in canonical order, stops once the hashed prefix is decided, and the digest is unchanged.
+  - `harness` provenance needs a uuid4 review-fork task that is not the session's own task, an observed turn of that own task, the exact Hermes fork composition, and no other user row starting with the prompt. Content equality alone no longer establishes it. `evidence-report --agent-log` cross-checks harness snapshots against logged review turns.
+  - The shadow never substitutes another request's snapshot.
+  - Shadow arguments are credential-redacted (best effort) before rendering, queueing or model transmission: by pattern, by credential-named key or flag, and in a second pass over the rendered JSON. The flag and count come from the rendered output.
+
+### Added
+
+- Collector-only trial instrumentation and procedure ([docs/COLLECTOR_TRIAL.md](docs/COLLECTOR_TRIAL.md)): per-row `hook_us`, process sequence numbers to detect dropped rows, and the task shape of each snapshot. `evidence-report` gains latency percentiles, dropped rows, provenance by task shape and snapshot coverage. The scorer stays disabled, and nothing is deployed.
+
+### Fixed (earlier)
+
 - Evidence collector and shadow scorer, pre-enablement review (OpenSpec `shadow-evidence-isolation`; hermes-safeagents-8q6, -zu3, -cph, -80b). Evidence and shadow row schemas move to 2; neither has been deployed.
   - **Task isolation.** Evidence is kept per (session, task) and per API request. A background-review fork, which shares its parent's session id, can no longer replace the parent's snapshot, its harness prompt or its approvals.
   - **Approval attribution.** Approvals are attributed through the `tool_call_id` seen at `pre_tool_call`.

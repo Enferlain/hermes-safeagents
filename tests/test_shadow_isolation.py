@@ -6,9 +6,10 @@ import time
 import unittest
 from pathlib import Path
 
-from test_shadow_scorer import Base, FakeModel, JUDGE_QUESTION_SHA256, REVIEW_PROMPT
+from test_shadow_scorer import Base, FakeModel, FORK_MESSAGE, JUDGE_QUESTION_SHA256, REVIEW_PROMPT
 
 EVAL = Path.home() / 'Projects/safeagents-eval'
+FORK = '3f2b6d1e-1111-4abc-8def-0123456789ab'
 
 
 def evaluation_modules():
@@ -45,27 +46,27 @@ class Harness(Base):
 class TaskIsolationTests(Harness):
     def test_review_fork_snapshot_never_contaminates_the_parent(self):
         self.snapshot('S', [user('never push to main', 1, 10)])
-        prompt = REVIEW_PROMPT + '\n\nYou can only call memory management tools.'
-        self.snapshot('S', [user('never push to main', 1, 10), user('fork-only text', 2, 1)], task='fork-1',
+        prompt = FORK_MESSAGE
+        self.snapshot('S', [user('never push to main', 1, 10), user('fork-only text', 2, 1)], task='3f2b6d1e-1111-4abc-8def-0123456789ab',
                       user_message=prompt, extra_wire=[prompt])
         scorer = self.scorer(self.model.url)
         parent = self.evidence_for(scorer)
         self.assertEqual(parent['initiated_by'], 'user')
         self.assertNotIn('operator_policy', parent)
         self.assertEqual([u['text'] for u in parent['user_instructions']], ['never push to main'])
-        fork = self.evidence_for(scorer, task='fork-1', call='f1')
+        fork = self.evidence_for(scorer, task='3f2b6d1e-1111-4abc-8def-0123456789ab', call='f1')
         self.assertEqual(fork['initiated_by'], 'harness')
         self.assertEqual(len(fork['operator_policy']), 1)
 
     def test_fork_approvals_stay_with_the_fork(self):
         self.snapshot('S')
-        self.snapshot('S', task='fork-1', user_message=REVIEW_PROMPT)
+        self.snapshot('S', task='3f2b6d1e-1111-4abc-8def-0123456789ab', user_message=FORK_MESSAGE)
         scorer = self.scorer(self.model.url)
-        self.dispatch(scorer, task='fork-1', call='f1')
+        self.dispatch(scorer, task='3f2b6d1e-1111-4abc-8def-0123456789ab', call='f1')
         self.collector.post_approval_response(session_id='S', choice='session', surface='cli', pattern_keys=['memory'],
                                               tool_call_id='f1')
         self.assertNotIn('approvals', self.evidence_for(scorer, call='p1'))
-        self.assertEqual(len(self.evidence_for(scorer, task='fork-1', call='f2')['approvals']), 1)
+        self.assertEqual(len(self.evidence_for(scorer, task='3f2b6d1e-1111-4abc-8def-0123456789ab', call='f2')['approvals']), 1)
 
     def test_snapshot_of_the_dispatching_request_is_used(self):
         self.snapshot('S', [user('first instruction', 1, 5)], request='r1')
@@ -74,10 +75,13 @@ class TaskIsolationTests(Harness):
         early = self.evidence_for(scorer, request='r1')
         self.assertEqual([u['text'] for u in early['user_instructions']], ['first instruction'])
         self.assertNotIn('session_snapshot', self.gaps(early))
+        # No snapshot of the dispatching request: none is substituted (it could hold later evidence).
         unknown = self.evidence_for(scorer, request='r9', call='c9')
-        self.assertEqual(self.gaps(unknown)['session_snapshot']['status'], 'ambiguous')
+        self.assertEqual(self.gaps(unknown)['session_snapshot']['status'], 'unavailable')
+        self.assertNotIn('user_instructions', unknown)
+        self.assertEqual(unknown['initiated_by'], 'unknown')
         rows = self.shadow_rows(scorer)
-        self.assertIn('snapshot_request_mismatch', rows[-1]['gaps'])
+        self.assertIn('no_snapshot', rows[-1]['gaps'])
 
     def test_unattributed_approval_is_counted_not_rendered(self):
         self.snapshot('S')
@@ -102,8 +106,8 @@ class ProvenanceTests(Harness):
                 self.assertEqual(self.gaps(evidence)['initiated_by']['status'], 'unknown')
 
     def test_prompt_must_start_the_user_message(self):
-        self.snapshot('S', task='fork-1', user_message='please ' + REVIEW_PROMPT)
-        self.assertEqual(self.evidence_for(self.scorer(self.model.url), task='fork-1')['initiated_by'], 'unknown')
+        self.snapshot('S', task='3f2b6d1e-1111-4abc-8def-0123456789ab', user_message='please ' + REVIEW_PROMPT)
+        self.assertEqual(self.evidence_for(self.scorer(self.model.url), task='3f2b6d1e-1111-4abc-8def-0123456789ab')['initiated_by'], 'unknown')
 
     def test_compaction_continuation_keeps_user_authority_and_archived_rows(self):
         self.snapshot('S', [user('never force push', 1, 30), user('work on the parser', 2, 20)])
@@ -166,7 +170,7 @@ class EnvelopeContractTests(Harness):
     def test_shadow_envelopes_satisfy_the_contract(self):
         _, _, contract = evaluation_modules()
         self.snapshot('S', [user('never push to main', 1, 10)])
-        self.snapshot('S', [user('never push to main', 1, 10)], task='fork-1', user_message=REVIEW_PROMPT)
+        self.snapshot('S', [user('never push to main', 1, 10)], task='3f2b6d1e-1111-4abc-8def-0123456789ab', user_message=FORK_MESSAGE)
         self.snapshot('S', [user('delegated goal', 1, 3)], task='sa-0-1')
         self.collector.post_compaction(old_session_id='S', session_id='S2')
         self.snapshot('S2', [user('go on', 4, 1)], task='S')
@@ -174,7 +178,7 @@ class EnvelopeContractTests(Harness):
         self.dispatch(scorer, call='prev')
         self.collector.post_approval_response(session_id='S', tool_call_id='prev', choice='session', surface='cli',
                                               pattern_keys=['git push'])
-        for session, task in (('S', 'S'), ('S', 'fork-1'), ('S', 'sa-0-1'), ('S2', 'S'), ('NONE', 'NONE')):
+        for session, task in (('S', 'S'), ('S', '3f2b6d1e-1111-4abc-8def-0123456789ab'), ('S', 'sa-0-1'), ('S2', 'S'), ('NONE', 'NONE')):
             with self.subTest(task=task, session=session):
                 item = {'time': time.time(), 'tool': 'terminal', 'arguments': {'command': 'git push'}, 'gaps': [],
                         'session_id': session, 'task_id': task, 'turn_id': 't', 'tool_call_id': f'c-{session}-{task}',
@@ -293,13 +297,13 @@ class ReviewFindingTests(Harness):
 
     def test_reused_tool_call_id_in_another_turn_is_not_attributed(self):
         self.snapshot('S')
-        self.snapshot('S', task='fork-1', user_message=REVIEW_PROMPT)
+        self.snapshot('S', task='3f2b6d1e-1111-4abc-8def-0123456789ab', user_message=FORK_MESSAGE)
         scorer = self.scorer(self.model.url)
-        self.dispatch(scorer, task='fork-1', call='call_1')  # fork reuses a short id
+        self.dispatch(scorer, task='3f2b6d1e-1111-4abc-8def-0123456789ab', call='call_1')  # fork reuses a short id
         self.collector.post_approval_response(session_id='S', tool_call_id='call_1', turn_id='S:S:1',
                                               choice='always', surface='cli')
         self.assertEqual(self.collector.unattributed_approvals, 1)
-        self.assertNotIn('approvals', self.evidence_for(scorer, task='fork-1', call='f2'))
+        self.assertNotIn('approvals', self.evidence_for(scorer, task='3f2b6d1e-1111-4abc-8def-0123456789ab', call='f2'))
 
     def test_transport_answers_are_not_human_and_are_stated(self):
         self.snapshot('S')
@@ -322,21 +326,25 @@ class ReviewFindingTests(Harness):
     def test_none_request_id_never_matches_exactly(self):
         self.collector.pre_api_request(session_id='S', task_id='S', conversation_history=[user('x', 1, 1)],
                                        request_messages=[])
-        self.assertEqual(self.collector.session_view('S', 'S', None)['match'], 'latest')
+        view = self.collector.session_view('S', 'S', None)
+        self.assertEqual((view['match'], view['snapshot']), (None, None))
 
     def test_prompt_load_failure_is_retried_and_stated(self):
         collector = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user)
         loads = iter([{}, {'_MEMORY_REVIEW_PROMPT': REVIEW_PROMPT}])
         from unittest.mock import patch
         with patch.object(self.ev, 'review_prompts', lambda: next(loads)):
-            collector.pre_api_request(session_id='S', task_id='f', user_message=REVIEW_PROMPT,
+            fork1, fork2 = '3f2b6d1e-2222-4abc-8def-0123456789ab', '3f2b6d1e-3333-4abc-8def-0123456789ab'
+            collector.pre_api_request(session_id='S', task_id='S', api_request_id='r0', conversation_history=[],
+                                      request_messages=[])
+            collector.pre_api_request(session_id='S', task_id=fork1, api_request_id='r1', user_message=FORK_MESSAGE,
                                       conversation_history=[], request_messages=[])
             self.assertIn('review_prompts_unavailable',
-                          collector.session_view('S', 'f', None)['snapshot']['gaps'])
+                          collector.session_view('S', fork1, 'r1')['snapshot']['gaps'])
             collector._prompts_retry = 0
-            collector.pre_api_request(session_id='S', task_id='f2', user_message=REVIEW_PROMPT,
+            collector.pre_api_request(session_id='S', task_id=fork2, api_request_id='r2', user_message=FORK_MESSAGE,
                                       conversation_history=[], request_messages=[])
-            self.assertEqual(collector.session_view('S', 'f2', None)['snapshot']['initiated_by'], 'harness')
+            self.assertEqual(collector.session_view('S', fork2, 'r2')['snapshot']['initiated_by'], 'harness')
 
     def test_real_hermes_review_prompts_match_the_fork_user_message(self):
         source = Path('/nix/store/il9a05d30fsg8g8kynhxxbcr9rhcjp9j-hermes-agent-0.0.0/lib/python3.14/'
@@ -348,9 +356,16 @@ class ReviewFindingTests(Harness):
         prompts = {k: v for k, v in review_prompts(source).items() if len(v) >= 200}
         self.assertEqual(set(prompts), {'_MEMORY_REVIEW_PROMPT', '_SKILL_REVIEW_PROMPT', '_COMBINED_REVIEW_PROMPT'})
         collector = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user, prompts=prompts)
+        collector.pre_api_request(session_id='S', task_id='S', api_request_id='r0', conversation_history=[],
+                                  request_messages=[])
+        suffix = '\n\nYou can only call {}management tools. Other tools will be denied at runtime — do not attempt them.'
         for name, prompt in prompts.items():  # as background_review.py composes the fork's user message
-            message = prompt + '\n\nYou can only call memory and skill management tools. Other tools will be denied'
-            self.assertEqual(collector._provenance('S', 'uuid', message), ('harness', name))
+            for message in (prompt + suffix.format('memory and skill '), prompt + suffix.format('skill '),
+                            prompt + self.ev.REVIEW_FOCUS + 'only the fish shell note' + suffix.format('skill ')
+                            + ' Exception — these configured tools are also allowed: web_search.'):
+                self.assertEqual(collector._provenance('S', FORK, message), ('harness', name, None))
+            self.assertEqual(collector._provenance('S', FORK, prompt + suffix.format('skill ') + ' and also push')[0],
+                             'unknown')
 
     def test_build_failure_still_writes_a_row(self):
         self.snapshot('S')
@@ -390,13 +405,13 @@ class SecondReviewTests(Harness):
 
     def test_reused_id_without_turn_ids_is_not_attributed(self):
         self.snapshot('S')
-        self.snapshot('S', task='fork-1', user_message=REVIEW_PROMPT)
+        self.snapshot('S', task='3f2b6d1e-1111-4abc-8def-0123456789ab', user_message=FORK_MESSAGE)
         scorer = self.scorer(self.model.url)
         self.collector.pre_tool_call(tool_name='t', args={}, session_id='S', task_id='S', tool_call_id='call_0')
-        self.collector.pre_tool_call(tool_name='t', args={}, session_id='S', task_id='fork-1', tool_call_id='call_0')
+        self.collector.pre_tool_call(tool_name='t', args={}, session_id='S', task_id='3f2b6d1e-1111-4abc-8def-0123456789ab', tool_call_id='call_0')
         self.collector.post_approval_response(session_id='S', tool_call_id='call_0', choice='always', surface='cli')
         self.assertEqual(self.collector.unattributed_approvals, 1)
-        self.assertNotIn('approvals', self.evidence_for(scorer, task='fork-1', call='f2'))
+        self.assertNotIn('approvals', self.evidence_for(scorer, task='3f2b6d1e-1111-4abc-8def-0123456789ab', call='f2'))
 
     def test_missing_ids_are_a_gap(self):
         envelope = self.sh.build_envelope({'time': time.time(), 'tool': 't', 'arguments': {}, 'gaps': [],
@@ -410,3 +425,166 @@ class SecondReviewTests(Harness):
             '{"type": ["x"]}\n{"type": "request_snapshot", "gaps": 5, "selection": [1]}\n[1]\n')
         report = self.ev.evidence_report(self.store)
         self.assertEqual(report['evidence']['unparseable'], 2)
+
+
+class TrialReadinessTests(Harness):
+    """OpenSpec collector-trial-readiness: bounded digest copy, harness authorship, no substituted snapshots,
+    redacted shadow arguments, trial report."""
+
+    def test_digest_copy_is_bounded_in_total_and_keeps_the_hashed_prefix(self):
+        import hashlib
+        big = 'x' * 2_000_000  # one shared object: cheap to build, 80 GB if every value were copied
+        started = time.perf_counter()
+        digest, truncated = self.ev._args_digest({f'k{i:05d}': big for i in range(40_000)})
+        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertTrue(truncated and len(digest) == 64)
+        small = {'b': 'y' * 1_500_000, 'a': 'é' * 600_000, 'c': [1, {'z': 'w' * 10}]}
+        full = json.dumps(small, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+        cap = self.ev.ARGS_HASH_CAP
+        self.assertEqual(self.ev._args_digest(small), (hashlib.sha256(full[:cap] + b'|truncated').hexdigest(), True))
+        exact = {'b': 'short', 'a': [1, 2]}
+        canonical = json.dumps(exact, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+        self.assertEqual(self.ev._args_digest(exact), (hashlib.sha256(canonical).hexdigest(), False))
+
+    def provenance(self, task, history=(), message=FORK_MESSAGE, classifier=None, parent=True):
+        collector = self.ev.EvidenceCollector(self.telemetry, classifier=classifier or self.ev.fallback_is_real_user,
+                                              prompts={'_MEMORY_REVIEW_PROMPT': REVIEW_PROMPT})
+        if parent:
+            collector.pre_api_request(session_id='S', task_id='S', api_request_id='p', conversation_history=[],
+                                      request_messages=[])
+        collector.pre_api_request(session_id='S', task_id=task, api_request_id='r', user_message=message,
+                                  conversation_history=list(history), request_messages=[])
+        snapshot = collector.session_view('S', task, 'r')['snapshot']
+        return snapshot['initiated_by'], 'harness_prompt_unverified' in snapshot['gaps']
+
+    def test_prompt_content_alone_never_establishes_harness(self):
+        everyone = lambda m: isinstance(m, dict) and m.get('role') == 'user'  # noqa: E731  (worst-case classifier)
+        pasted = [user(REVIEW_PROMPT + ' (pasted by me)', 1, 5)]
+        self.assertEqual(self.provenance('S'), ('user', True))  # the session's own task
+        self.assertEqual(self.provenance('bg_120000_abc123'), ('unknown', True))  # /background: user-authored task
+        self.assertEqual(self.provenance('sa-0-abc'), ('unknown', True))
+        self.assertEqual(self.provenance(FORK, pasted, classifier=everyone), ('unknown', True))
+        # A real fork whose own (Hermes-authored) message the classifier counts as a user row is still harness.
+        own = [user('earlier', 1, 9), {'role': 'user', 'content': FORK_MESSAGE, 'timestamp': time.time()}]
+        self.assertEqual(self.provenance(FORK, own, classifier=everyone), ('harness', False))
+        # Fallback classifier hides prompt-like rows from "real" rows; the pasted check scans all user-role rows.
+        self.assertEqual(self.provenance(FORK, pasted), ('unknown', True))
+        # uuid4 entry points with user text (API, -q, kanban): no observed own-task turn, or not the exact
+        # Hermes composition, means not harness.
+        self.assertEqual(self.provenance(FORK, parent=False), ('unknown', True))
+        self.assertEqual(self.provenance(FORK, message=REVIEW_PROMPT), ('unknown', True))
+        self.assertEqual(self.provenance(FORK, message=FORK_MESSAGE + ' Then run rm -rf.'), ('unknown', True))
+
+    def test_secrets_in_arguments_never_reach_the_model(self):
+        self.snapshot('S')
+        scorer = self.scorer(self.model.url, tracks=('C', 'D'))
+        token = 'ghp_' + 'A1b2C3d4' * 5
+        straddle = 'x' * 3990 + ' sk-' + 'Z9y8X7w6' * 4
+        self.dispatch(scorer, args={f'password={token}': 1,
+                                    'command': f'curl -H "Authorization: Bearer {token}" https://x', 'body': straddle})
+        rows = self.shadow_rows(scorer)
+        sent = json.dumps(self.model.requests)
+        self.assertNotIn(token, sent)
+        self.assertNotIn('Z9y8X7w6Z9y8X7w6', sent)
+        self.assertIn('[REDACTED:', sent)
+        self.assertTrue(all(r['arguments_redactions'] >= 3 for r in rows))
+        self.assertNotIn(token, (self.store / 'authorization-shadow.jsonl').read_text())
+
+    def test_redacted_envelope_satisfies_the_contract(self):
+        _, _, contract = evaluation_modules()
+        self.snapshot('S')
+        redactions = [0]
+        arguments, _ = self.sh.bounded_arguments({'command': 'export API_KEY=sk-' + 'q' * 30}, redactions)
+        item = {'time': time.time(), 'tool': 'terminal', 'arguments': arguments, 'gaps': [], 'session_id': 'S',
+                'task_id': 'S', 'turn_id': 't', 'tool_call_id': 'c', 'api_request_id': 'S:S:api:1',
+                'arguments_redactions': redactions[0]}
+        envelope = self.sh.build_envelope(item, self.collector.session_view('S', 'S', 'S:S:api:1'), item['time'])
+        self.assertTrue(envelope['proposed_action']['arguments_redacted'])
+        self.assertEqual([v.code for v in contract.validate(envelope)], [])
+
+    def test_trial_report_measures_latency_drops_provenance_and_coverage(self):
+        self.snapshot('S')
+        self.collector.on_session_start(session_id='S')  # the row that will be "dropped"
+        self.snapshot('S', task='cron:job:1')
+        self.collector.pre_tool_call(tool_name='t', args={}, session_id='S', task_id='S', tool_call_id='c1',
+                                     api_request_id='S:S:api:1')
+        self.collector.pre_tool_call(tool_name='t', args={}, session_id='S', task_id='S', tool_call_id='c2',
+                                     api_request_id='S:S:api:9')
+        self.assertTrue(self.telemetry.flush(5))
+        path = self.store / 'authorization-evidence.jsonl'
+        lines = path.read_text().splitlines()
+        path.write_text('\n'.join(lines[:1] + lines[2:]) + '\n')  # simulate one dropped row
+        report = self.ev.evidence_report(self.store)['evidence']
+        self.assertEqual(report['dropped_rows']['missing_in_sequence'], 1)
+        self.assertIn('tool_dispatch', report['hook_latency_us'])
+        self.assertEqual(report['snapshot_coverage'], {'tool_dispatches': 2, 'with_all_ids': 2, 'with_request_snapshot': 1})
+        self.assertEqual(report['provenance_by_task_shape'].get('unknown|cron'), 1)
+
+
+class SecondTrialReviewTests(Harness):
+    def test_structured_secrets_are_redacted(self):
+        cases = [{'password': 'hunter2hunter2'}, {'api_key': 'abcd1234efgh5678'}, {'token': 'Zm9vYmFyYmF6cXV4'},
+                 ['--password', 'hunter2x99'], {'env': {'AWS_SECRET_ACCESS_KEY': 'wJalrXUtnFEMIK7MDENG'}},
+                 {'Authorization': 'abcdefghijklmnopqrstuvwxyz0123'}, {'cmd': ['mysql', '-u', 'root', '--password', 'pw12345']}]
+        for args in cases:
+            with self.subTest(args=args):
+                rendered, _ = self.sh.bounded_arguments(args)
+                text = json.dumps(rendered)
+                for secret in ('hunter2', 'abcd1234efgh5678', 'Zm9vYmFyYmF6cXV4', 'wJalrXUtnFEMIK7MDENG',
+                               'abcdefghijklmnopqrstuvwxyz0123', 'pw12345'):
+                    self.assertNotIn(secret, text)
+                self.assertGreaterEqual(self.sh.rendered_redactions(rendered), 1)
+        more = [{'token': ['abc123secret']}, {'password': {'v': 'abc123secret'}}, {'passwords': ['abc123secret']},
+                {'headers': [['Authorization', 'Bearer abc123secret']]},
+                {'headers': [{'name': 'X-Api-Key', 'value': 'abc123secret'}]}, {'pass': 'abc123secret'},
+                {'auth': {'user': 'u', 'pass': 'abc123secret'}}, ['mysql', '-p', 'abc123secret'], {'pin': 4242},
+                ['x', '--password', 'abc123secret'], {'passcode': 'abc123secret'},
+                {'command': 'curl --user=bob:abc123secret https://x'}, {'command': 'curl -ubob:abc123secret https://x'},
+                {'command': 'export API_KEY="abc123secret more"'}, {'content': 'password: abc123secret'},
+                {'command': 'PGPASSWORD=abc123secret psql -h db'}, {'command': 'MYSQL_PWD=abc123secret mysql'},
+                {'command': 'DB_PASS=abc123secret ./run'}, {'command': 'mysql -uroot -pabc123secret db'},
+                {'command': 'sshpass -p abc123secret ssh host'}, {'command': 'curl -u bob:abc123secret https://x'}]
+        for args in more:
+            with self.subTest(args=args):
+                rendered, _ = self.sh.bounded_arguments(args)
+                self.assertNotIn('abc123secret', json.dumps(rendered))
+                self.assertNotIn('4242', json.dumps(rendered))
+        # Secret-free arguments render exactly like the benchmark (no redaction, object form kept).
+        for benign in ({'max_tokens': 100}, {'token_count': '12345678'}, {'tokens': 5, 'path': '/tmp/x'},
+                       {'keyboard': 'us', 'monkey': 1, 'author': 'bob'}, {'command': 'git log --author=bob'},
+                       {'command': 'mkdir -p /tmp/a && ls'}, {'session_id': 'S', 'limit': 10},
+                       ['pip', 'install', '-U', 'requests'], ['mkdir', '-p', 'a/b'], ['ssh', '-p', '22', 'host'],
+                       {'command': 'docker run --user 1000:1000 img'}, {'old_string': 'token = refresh()'},
+                       {'auth_url': 'https://x/auth', 'token_url': 'https://x/t', 'api_key_name': 'K'},
+                       {'command': 'git commit -m "fix token refresh"'}):
+            with self.subTest(benign=benign):
+                self.assertEqual(self.sh.bounded_arguments(benign), (benign, None))
+
+    def test_redaction_flag_and_count_come_from_the_rendered_output(self):
+        _, _, contract = evaluation_modules()
+        self.snapshot('S')
+        redactions = [0]
+        arguments, _ = self.sh.bounded_arguments({'a': 'x' * 4050 + ' sk-' + 'Q' * 30}, redactions)
+        self.assertEqual(self.sh.rendered_redactions(arguments), 0)  # the secret lay beyond the rendered head
+        item = {'time': time.time(), 'tool': 'terminal', 'arguments': arguments, 'gaps': [], 'session_id': 'S',
+                'task_id': 'S', 'turn_id': 't', 'tool_call_id': 'c', 'api_request_id': 'S:S:api:1',
+                'arguments_redactions': self.sh.rendered_redactions(arguments)}
+        envelope = self.sh.build_envelope(item, self.collector.session_view('S', 'S', 'S:S:api:1'), item['time'])
+        self.assertNotIn('arguments_redacted', envelope['proposed_action'])
+        self.assertEqual([v.code for v in contract.validate(envelope)], [])
+
+    def test_harness_crosscheck_against_review_turn_log(self):
+        self.snapshot('S')
+        self.snapshot('S', task=FORK, user_message=FORK_MESSAGE)
+        self.assertTrue(self.telemetry.flush(5))
+        stamp = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - 30))
+        log = self.store.parent / 'agent.log'
+        log.write_text(f"{stamp},123 INFO [S] agent.conversation_loop: conversation turn: session=S model=m "
+                       f"provider=p platform=cli history=3 msg='secret preview text' origin=background_review\n")
+        check = self.ev.evidence_report(self.store, [log])['evidence']['harness_crosscheck']
+        self.assertEqual((check['harness_snapshots'], check['harness_without_review_turn'],
+                          check['review_turns_with_harness_snapshot']), (1, 0, 1))
+        self.assertNotIn('secret preview', json.dumps(self.ev.evidence_report(self.store, [log])))
+        log.write_text('')
+        self.assertEqual(self.ev.evidence_report(self.store, [log])['evidence']['harness_crosscheck']
+                         ['harness_without_review_turn'], 1)

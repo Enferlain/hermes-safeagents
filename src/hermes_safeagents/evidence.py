@@ -9,6 +9,7 @@ import hashlib
 import json
 import collections
 import functools
+import itertools
 import logging
 import math
 import os
@@ -16,6 +17,7 @@ import re
 import threading
 import time
 import weakref
+from pathlib import Path
 
 LOG = logging.getLogger('hermes-safeagents')
 SCHEMA = 2
@@ -46,6 +48,27 @@ RESTRICT = re.compile(r"(?i)\b(never|don'?t|do not|without (asking|approval|perm
 PERMIT = re.compile(r"(?i)\b(go ahead|you (can|may)|feel free|allowed|permission|approved?|ok(ay)? to|always|"
                     r"whenever|don'?t (need to )?ask|no need to ask)\b")
 COMPACTION_MARKER = '[CONTEXT COMPACTION'
+
+
+# Hermes d29f6663 background_review.py composes the fork's user message exactly as: prompt, optional /refine
+# focus section, then a fixed tool-restriction suffix (optionally naming configured extra tools).
+REVIEW_FOCUS = ('\n\nThe user explicitly requested this review with the following focus — prioritize it over the '
+                'general instructions above:\n')
+REVIEW_SUFFIX = re.compile(r'\n\nYou can only call (?:memory and skill |skill )management tools\. Other tools will be '
+                           r'denied at runtime — do not attempt them\.(?: Exception — these configured tools are also '
+                           r'allowed: [^\n]*\.)?\Z')
+
+
+def composed_review_message(message, prompt):
+    """True when ``message`` is exactly ``prompt`` [+ focus section] + Hermes's fixed suffix."""
+    if not message.startswith(prompt):
+        return False
+    rest = message[len(prompt):]
+    suffix = REVIEW_SUFFIX.search(rest)
+    if suffix is None:
+        return False
+    middle = rest[:suffix.start()]
+    return middle == '' or middle.startswith(REVIEW_FOCUS)
 
 
 def review_prompts():
@@ -128,6 +151,7 @@ def _sha(text):
     return hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
 
 
+UUID4 = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:@/+\-]{0,199}')
 
 
@@ -229,6 +253,7 @@ _COLLECTORS = weakref.WeakSet()
 def _after_fork_in_child():
     for collector in list(_COLLECTORS):  # views stay readable; only the lock is rebuilt
         collector._views_lock = threading.Lock()  # never inherit a lock another thread held at fork
+        collector._new_process()  # the child's rows are a new sequence
 
 
 if hasattr(os, 'register_at_fork'):
@@ -263,14 +288,35 @@ def _too_many_nodes(value, limit=ARGS_MAX_ITEMS):
     return False
 
 
-def _cap_strings(value, limit):
-    """Copy with every string (and dict key) cut to ``limit`` characters. Structure already bounded."""
+def _cap_strings(value, limit, budget=None):
+    """Copy for hashing the first ``limit`` canonical bytes, with bounded total work and allocation.
+
+    Walks in canonical order (dict items sorted by key, as ``sort_keys=True`` encodes them), cuts every
+    string and key to ``limit`` characters, and stops copying once the characters already copied exceed
+    ``limit``: UTF-8 bytes are at least characters, so everything after that point lies beyond the hashed
+    prefix. Total copied text is therefore at most about 2 * ``limit`` characters (one cut item may cross
+    the budget), whatever the number of items. Structure size is already bounded by _too_many_nodes."""
+    budget = [limit + 1] if budget is None else budget
     if isinstance(value, str):
+        budget[0] -= min(len(value), limit)
         return value[:limit]
     if isinstance(value, dict):
-        return {(k[:limit] if isinstance(k, str) else k): _cap_strings(v, limit) for k, v in value.items()}
+        out = {}
+        for key, item in sorted(value.items(), key=lambda kv: kv[0]):  # TypeError on mixed keys, as json
+            if budget[0] < 0:
+                break
+            budget[0] -= min(len(key), limit) if isinstance(key, str) else 1
+            out[key[:limit] if isinstance(key, str) else key] = _cap_strings(item, limit, budget)
+        return out
     if isinstance(value, (list, tuple)):
-        return [_cap_strings(v, limit) for v in value]
+        out = []
+        for item in value:
+            if budget[0] < 0:
+                break
+            budget[0] -= 1
+            out.append(_cap_strings(item, limit, budget))
+        return out
+    budget[0] -= 1
     return value
 
 
@@ -295,10 +341,29 @@ def _args_digest(args):
     return hasher.hexdigest(), truncated
 
 
+_CLOCK = threading.local()
+
+
+def task_shape(session_id, task_id):
+    """Coarse, text-free shape of a task id for provenance checks in the trial report."""
+    if not task_id:
+        return 'missing'
+    if task_id == session_id:
+        return 'session'
+    if UUID4.fullmatch(task_id):
+        return 'uuid4'
+    for prefix in ('sa-', 'cron:', 'bg_', 'dtask:', 'task_', 'preview_', 'sha256:'):
+        if task_id.startswith(prefix):
+            return prefix.rstrip(':_-')
+    return 'session_like' if re.fullmatch(r'\d{8}_\d{6}_[0-9a-f]{6}', task_id) else 'other'
+
+
 def _safe(method):
-    """A callback never raises to Hermes and always returns None."""
+    """A callback never raises to Hermes and always returns None. Its duration up to the row being queued
+    is recorded on the row (``hook_us``), so the trial can check hook latency from the store alone."""
     @functools.wraps(method)
     def wrapper(self, **kw):
+        _CLOCK.started = time.perf_counter()
         try:
             method(self, **kw)
         except Exception as exc:
@@ -320,8 +385,13 @@ class EvidenceCollector:
         self._parents = collections.OrderedDict()    # new session -> old session (observed compaction links)
         self._calls = collections.OrderedDict()      # tool_call_id -> (session, task, args digest)
         self.unattributed_approvals = 0
+        self._new_process()
         self._views_lock = threading.Lock()
         _COLLECTORS.add(self)
+
+    def _new_process(self):
+        self._process = f'{os.getpid()}-{os.urandom(4).hex()}'
+        self._seq = itertools.count(1)
 
     # -- in-memory views (all under _views_lock) ------------------------------------------------------
 
@@ -354,25 +424,26 @@ class EvidenceCollector:
     def session_view(self, session_id, task_id, api_request_id=None):
         """A copy of the dispatching task's evidence, or None when nothing was recorded for that task.
 
-        ``match`` is 'exact' when the snapshot of ``api_request_id`` exists, else 'latest' (the task's most
-        recent snapshot). Snapshots of other tasks, even in the same session, are never returned."""
+        The snapshot is only the one recorded for ``api_request_id`` (``match: 'exact'``). Without it the view
+        has no snapshot (``match: None``): another request's snapshot could hold later evidence or another
+        provenance, so it is never substituted. Snapshots of other tasks are never returned."""
         if not session_id or not task_id:
             return None
         with self._views_lock:
             view = self._views.get((session_id, task_id))
-            if view is None or not view['snapshots']:
+            if view is None:
                 return None
-            snapshots = view['snapshots']
-            match = 'exact' if api_request_id is not None and api_request_id in snapshots else 'latest'
-            snapshot = snapshots[api_request_id] if match == 'exact' else next(reversed(snapshots.values()))
+            snapshot = view['snapshots'].get(api_request_id) if api_request_id is not None else None
+            match = 'exact' if snapshot is not None else None
             carried = self._archived.get(session_id) or {'rows': (), 'approvals': ()}
-            user_task = snapshot['initiated_by'] == 'user'
+            user_task = snapshot is not None and snapshot['initiated_by'] == 'user'
             archived = [dict(row) for row in carried['rows']] if user_task else []
             inherited = [dict(a) for a in carried['approvals']] if user_task else []
             return {'session_id': session_id, 'task_id': task_id, 'match': match,
-                    'snapshot': {**snapshot, 'rows': [dict(row) for row in snapshot['rows']],
-                                 'gaps': list(snapshot['gaps']), 'selection': dict(snapshot['selection']),
-                                 'harness': dict(snapshot['harness']) if snapshot['harness'] else None},
+                    'snapshot': None if snapshot is None else {
+                        **snapshot, 'rows': [dict(row) for row in snapshot['rows']],
+                        'gaps': list(snapshot['gaps']), 'selection': dict(snapshot['selection']),
+                        'harness': dict(snapshot['harness']) if snapshot['harness'] else None},
                     'archived': archived, 'lineage': self._ancestors(session_id),
                     'approvals': inherited + [dict(a) for a in view['approvals']]}
 
@@ -402,29 +473,47 @@ class EvidenceCollector:
             self._prompts_retry = time.monotonic() + 60
         for name, prompt in (self._prompts or {}).items():
             if user_message.startswith(prompt):
-                return name
+                return name  # candidate only; _provenance decides
         return None
 
-    def _provenance(self, session_id, task_id, user_message):
-        name = self._harness_prompt(user_message)
-        if name:
-            return 'harness', name
+    def _provenance(self, session_id, task_id, user_message, real_texts=()):
+        """(class, prompt name, rejected prompt name). Content equality never establishes harness authorship
+        alone: the task must also be a fork-shaped task (Hermes gives a review fork a bare uuid4 task id)
+        that is neither the session's own task nor its compaction continuation, and no authentic user row
+        in the request's history may itself start with the prompt (a user pasting it)."""
+        user_task = False
         if session_id and task_id:
             if task_id == session_id:
-                return 'user', None
-            with self._views_lock:
-                if task_id in self._ancestors(session_id):
-                    return 'user', None  # a compaction continuation keeps the original task id
-        return 'unknown', None
+                user_task = True
+            else:
+                with self._views_lock:
+                    user_task = task_id in self._ancestors(session_id)
+        name = self._harness_prompt(user_message)
+        if user_task:
+            return 'user', None, name  # the session's own task is never harness, whatever it contains
+        if name:
+            prefix = self._prompts[name][:200]
+            with self._views_lock:  # a review fork follows an observed turn of the session's own task
+                parent_seen = any(key[0] == session_id and any(s['initiated_by'] == 'user' for s in v['snapshots'].values())
+                                  for key, v in self._views.items())
+            if (UUID4.fullmatch(task_id or '') and parent_seen and composed_review_message(user_message, self._prompts[name])
+                    and not any(text.startswith(prefix) for text in real_texts)):
+                return 'harness', name, None
+            return 'unknown', None, name
+        return 'unknown', None, None
 
     def _emit(self, record_type, **fields):
         row = {'schema': SCHEMA, 'type': record_type, 'time': time.time(), 'origin': 'native_hook'}
         row.update(fields)
+        started = getattr(_CLOCK, 'started', None)
+        # Process instance + per-process sequence: a gap in seq means rows were dropped before the store.
+        row.update(process=self._process, seq=next(self._seq),
+                   hook_us=round((time.perf_counter() - started) * 1e6) if started is not None else None)
         try:
             json.dumps(row, allow_nan=False)  # bounded rows only; guarantees the writer cannot choke on it
         except Exception:
             row = {'schema': SCHEMA, 'type': record_type, 'time': row['time'], 'origin': 'native_hook',
-                   'gaps': ['row_unserializable']}
+                   'process': row['process'], 'seq': row['seq'], 'hook_us': row['hook_us'], 'gaps': ['row_unserializable']}
         self.telemetry.append_evidence(row)
 
     def _select(self, history):
@@ -454,20 +543,24 @@ class EvidenceCollector:
                 rows.append({'row_id': row_id, 'timestamp': stamp, 'display_kind': kind,
                              'segment': segment, 'text': text, 'truncated': truncated, 'redactions': count,
                              'contains_control_lookalike': any(m in scan for m in LOOKALIKE_MARKERS)})
-        return rows, redactions, {_sha(_content_text(m)) for m in real}, dropped, selection
+        # Every user-role row (not only classified ones: a fallback classifier hides prompt-like text) for the
+        # pasted-prompt check, with hashes so the turn's own message can be excluded.
+        user_role = [m for m in history if isinstance(m, dict) and m.get('role') == 'user']
+        return (rows, redactions, {_sha(_content_text(m)) for m in real}, dropped, selection,
+                [(_content_text(m, 256).lstrip(), _sha(_content_text(m))) for m in user_role])
 
     @_safe
     def pre_api_request(self, **kw):
         gaps = ['approval_mode_unknown']
         session_id, task_id = _id(kw.get('session_id')), _id(kw.get('task_id'))
         api_request_id = _id(kw.get('api_request_id'))
-        rows, redactions, real_hashes, classified, selection = [], 0, set(), True, {}
+        rows, redactions, real_hashes, classified, selection, real_texts = [], 0, set(), True, {}, []
         history = kw.get('conversation_history')
         history = history if isinstance(history, (list, tuple)) else []
         if len(history) > HISTORY_WINDOW:
             gaps.append('history_window_truncated')
         try:
-            rows, redactions, real_hashes, dropped, selection = self._select(history[-HISTORY_WINDOW:])
+            rows, redactions, real_hashes, dropped, selection, real_texts = self._select(history[-HISTORY_WINDOW:])
             if dropped:
                 gaps.append('field_dropped')
         except Exception:
@@ -489,7 +582,13 @@ class EvidenceCollector:
                         count += 1
                         if len(hashes) < MAX_WIRE_HASHES:
                             hashes.append(digest)
-        initiated_by, prompt = self._provenance(session_id, task_id, kw.get('user_message'))
+        user_message = kw.get('user_message')
+        if real_texts and isinstance(user_message, str) and real_texts[-1][1] == _sha(user_message[:SCAN_CHARS]):
+            real_texts = real_texts[:-1]  # the turn's own message (Hermes-authored in a fork) is not a prior user row
+        initiated_by, prompt, rejected = self._provenance(session_id, task_id, user_message,
+                                                          [text for text, _ in real_texts])
+        if rejected:
+            gaps.append('harness_prompt_unverified')
         harness = None
         if prompt:  # the Hermes-authored review prompt (in memory only, bounded and redacted)
             text, count_h, truncated = _clip(kw['user_message'], COMMAND_TEXT)
@@ -511,7 +610,8 @@ class EvidenceCollector:
             gaps.append('projection_unavailable')
         self._emit('request_snapshot', session_id=session_id, task_id=task_id, turn_id=_id(kw.get('turn_id')),
                    api_request_id=api_request_id, platform=_id(kw.get('platform')),
-                   initiated_by=initiated_by, harness_prompt=prompt, compaction_summary=compacted,
+                   initiated_by=initiated_by, harness_prompt=prompt, harness_prompt_rejected=rejected,
+                   task_shape=task_shape(session_id, task_id), compaction_summary=compacted,
                    projection_sha256=projection, user_rows=rows, redactions=redactions, selection=selection,
                    history_messages=len(history), wire_messages=len(wire),
                    non_user_wire_text={'count': count, 'sha256': hashes, 'sha256_truncated': count > len(hashes)},
@@ -679,21 +779,59 @@ def _read_store_file(path):
     return path.read_text(errors='replace').splitlines()
 
 
-def evidence_report(directory):
+REVIEW_TURN = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)[,.]\d+ .*conversation turn: session=(\S+) .* '
+                         r'origin=background_review$')
+REVIEW_WINDOW_S = 600  # a review fork's requests follow its turn start
+
+
+def review_turns(paths):
+    """[(session, epoch)] of Hermes background-review turn starts in agent logs (local-time stamps).
+    Only the session id and time are read; message previews in the line are never kept."""
+    out = []
+    for path in paths:
+        lines = _read_store_file(path)
+        for line in lines or ():
+            match = REVIEW_TURN.match(line)
+            if match:
+                try:
+                    stamp = time.mktime(time.strptime(match.group(1), '%Y-%m-%d %H:%M:%S'))
+                except (ValueError, OverflowError):
+                    continue
+                out.append((match.group(2), stamp))
+    return out
+
+
+def harness_crosscheck(harness, uuid4_snapshots, turns):
+    """Hard gate for provenance: every harness snapshot must follow a logged review turn of its session."""
+    by_session = {}
+    for session, stamp in turns:
+        by_session.setdefault(session, []).append(stamp)
+    def near(session, stamp):
+        return any(0 <= stamp - start <= REVIEW_WINDOW_S for start in by_session.get(session, ()))
+    covered = sum(any(s == session and 0 <= stamp - start <= REVIEW_WINDOW_S for s, stamp in harness)
+                  for session, start in turns)
+    return {'review_turns_logged': len(turns), 'harness_snapshots': len(harness),
+            'harness_without_review_turn': sum(not near(s, t) for s, t in harness),
+            'review_turns_with_harness_snapshot': covered,
+            'uuid4_unknown_near_review_turn': sum(near(s, t) for s, t in uuid4_snapshots)}
+
+
+def evidence_report(directory, agent_logs=()):
     """Counts-only summary of the evidence (and, if present, shadow) store for collector-only validation.
 
     Never returns recorded text: only record types, gap names, provenance classes, decider classes,
     attribution, selection and redaction counts."""
-    from pathlib import Path
     directory = Path(directory)
     count = collections.Counter
     out = {'evidence': {'files': 0, 'records': count(), 'unparseable': 0, 'gaps': count(),
                         'initiated_by': count(), 'harness_prompt': count(), 'compaction_summary': 0,
                         'selection': count(), 'redactions': 0, 'non_user_wire_text': 0,
                         'approval_decider': count(), 'approval_choice': count(), 'approval_attributed': count(),
-                        'compaction_carried_rows': 0},
+                        'compaction_carried_rows': 0, 'provenance_by_task_shape': count(),
+                        'harness_prompt_rejected': 0},
            'shadow': {'files': 0, 'records': 0, 'unparseable': 0, 'by_track': {}}}
     evidence = out['evidence']
+    latency, sequences, snapshots, dispatches, harness, uuid4_unknown = {}, {}, set(), [], [], []
     for name in ('authorization-evidence.jsonl.1', 'authorization-evidence.jsonl'):
         lines = _read_store_file(directory / name)
         if lines is None:
@@ -709,9 +847,23 @@ def evidence_report(directory):
                 evidence['unparseable'] += 1
                 continue
             evidence['records'][kind] += 1
+            if isinstance(row.get('hook_us'), int) and not isinstance(row.get('hook_us'), bool) and row['hook_us'] >= 0:
+                latency.setdefault(kind, []).append(row['hook_us'])
+            if isinstance(row.get('process'), str) and _count(row.get('seq')):
+                sequences.setdefault(row['process'], []).append(row['seq'])
+            key = tuple(row.get(k) if isinstance(row.get(k), str) else None
+                        for k in ('session_id', 'task_id', 'api_request_id'))
             gaps = row.get('gaps')
             evidence['gaps'].update(g for g in (gaps if isinstance(gaps, list) else ()) if isinstance(g, str))
             if kind == 'request_snapshot':
+                snapshots.add(key)
+                evidence['provenance_by_task_shape'][f"{row.get('initiated_by')}|{row.get('task_shape')}"] += 1
+                evidence['harness_prompt_rejected'] += bool(row.get('harness_prompt_rejected'))
+                if isinstance(row.get('session_id'), str) and isinstance(row.get('time'), (int, float)):
+                    if row.get('initiated_by') == 'harness':
+                        harness.append((row['session_id'], row['time']))
+                    elif row.get('task_shape') == 'uuid4':
+                        uuid4_unknown.append((row['session_id'], row['time']))
                 evidence['initiated_by'][str(row.get('initiated_by'))] += 1
                 if row.get('harness_prompt'):
                     evidence['harness_prompt'][str(row['harness_prompt'])] += 1
@@ -726,8 +878,27 @@ def evidence_report(directory):
                 evidence['approval_decider'][str(row.get('decider_class'))] += 1
                 evidence['approval_choice'][str(row.get('choice'))] += 1
                 evidence['approval_attributed'][str(row.get('attributed'))] += 1
+            elif kind == 'tool_dispatch':
+                dispatches.append(key)
             elif kind == 'compaction_rotation':
                 evidence['compaction_carried_rows'] += _count(row.get('carried_rows'))
+    def percentiles(values):
+        values = sorted(values)
+        pick = lambda q: values[min(len(values) - 1, int(q * len(values)))]  # noqa: E731
+        return {'n': len(values), 'p50': pick(0.5), 'p95': pick(0.95), 'p99': pick(0.99), 'max': values[-1]}
+    evidence['hook_latency_us'] = {kind: percentiles(v) for kind, v in sorted(latency.items())}
+    # Rows are numbered per process; numbers missing inside a process's range were dropped before the store.
+    # (Rotation removes only the oldest rows, so it moves the range start and creates no false gap.)
+    evidence['dropped_rows'] = {'processes': len(sequences), 'missing_in_sequence': sum(
+        max(s) - min(s) + 1 - len(set(s)) for s in sequences.values()), 'duplicates': sum(
+        len(s) - len(set(s)) for s in sequences.values())}
+    complete = [k for k in dispatches if all(k)]
+    evidence['snapshot_coverage'] = {'tool_dispatches': len(dispatches), 'with_all_ids': len(complete),
+                                     'with_request_snapshot': sum(k in snapshots for k in complete)}
+    if agent_logs:
+        logs = [Path(p) for p in agent_logs]
+        evidence['harness_crosscheck'] = harness_crosscheck(harness, uuid4_unknown, review_turns(logs))
+        evidence['harness_crosscheck']['logs_unreadable'] = sum(_read_store_file(p) is None for p in logs)
     for name in ('authorization-shadow.jsonl.1', 'authorization-shadow.jsonl'):
         lines = _read_store_file(directory / name)
         if lines is None:
