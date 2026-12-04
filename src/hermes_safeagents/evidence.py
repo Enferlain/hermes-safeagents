@@ -21,6 +21,51 @@ from pathlib import Path
 
 LOG = logging.getLogger('hermes-safeagents')
 SCHEMA = 2
+SELF_SCAN_CHARS = 1 << 18  # total string/key characters scanned for self-protection matches per call
+
+
+def _load_selfguard():
+    if __package__:
+        from . import selfguard
+        return selfguard
+    import importlib.util as util  # file-path loaders (tests, observe.py)
+    spec = util.spec_from_file_location('hermes_safeagents_selfguard', Path(__file__).with_name('selfguard.py'))
+    module = util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+try:
+    selfguard = _load_selfguard()
+except Exception:  # never let a broken optional module stop the plugin from loading
+    selfguard = None
+
+
+def _self_protection_scan(args):
+    """(check ids, truncated): every string and key scanned on its own, in walk order, up to
+    SELF_SCAN_CHARS characters in total. Strings are matched raw, never JSON-escaped."""
+    hits, budget, truncated, stack, pushed = [], SELF_SCAN_CHARS, False, [args], 1
+    while stack:
+        value = stack.pop()
+        if isinstance(value, (dict, list, tuple)):
+            children = (list(value.values()) + [key for key in value if isinstance(key, str)]
+                        if isinstance(value, dict) else value)
+            pushed += len(children)  # counted on push, so a cyclic structure cannot grow the stack unbounded
+            if pushed > ARGS_MAX_ITEMS:
+                return hits, True
+            stack.extend(children)
+            continue
+        if not isinstance(value, str) or not value:
+            continue
+        if budget <= 0:
+            return hits, True
+        part = value[:budget]
+        truncated = truncated or len(part) < len(value)
+        budget -= len(part)
+        for check_id in selfguard.matches(part):
+            if check_id not in hits:
+                hits.append(check_id)
+    return hits, truncated
 
 RECENT, RECENT_TEXT = 12, 1500
 RESTRICTIONS, RESTRICTION_TEXT = 8, 600
@@ -735,6 +780,18 @@ class EvidenceCollector:
                 gaps.append('args_oversize')
         except Exception:
             gaps.append('args_unhashable')
+        self_protection = []
+        try:  # bounded by node count and a character budget; cycles are cut by the node count
+            if selfguard is None:
+                gaps.append('self_protection_unavailable')
+            elif 'args_oversize' in gaps:
+                gaps.append('self_protection_unscanned')
+            else:
+                self_protection, cut = _self_protection_scan(kw.get('args'))
+                if cut:
+                    gaps.append('self_protection_truncated')
+        except Exception:
+            gaps.append('self_protection_unscanned')
         session_id, task_id, tool_call_id = _id(kw.get('session_id')), _id(kw.get('task_id')), _id(kw.get('tool_call_id'))
         if tool_call_id and session_id and task_id:
             with self._views_lock:
@@ -746,7 +803,7 @@ class EvidenceCollector:
         self._emit('tool_dispatch', tool=_id(kw.get('tool_name')), session_id=session_id,
                    task_id=task_id, turn_id=_id(kw.get('turn_id')),
                    tool_call_id=tool_call_id, api_request_id=_id(kw.get('api_request_id')),
-                   args_sha256=digest, args_hash_truncated=truncated, gaps=gaps)
+                   args_sha256=digest, args_hash_truncated=truncated, self_protection=self_protection, gaps=gaps)
 
 
 EVENTS = ('pre_api_request', 'pre_approval_request', 'post_approval_response', 'post_compaction',
@@ -827,7 +884,7 @@ def evidence_report(directory, agent_logs=()):
                         'initiated_by': count(), 'harness_prompt': count(), 'compaction_summary': 0,
                         'selection': count(), 'redactions': 0, 'non_user_wire_text': 0,
                         'approval_decider': count(), 'approval_choice': count(), 'approval_attributed': count(),
-                        'compaction_carried_rows': 0, 'provenance_by_task_shape': count(),
+                        'compaction_carried_rows': 0, 'provenance_by_task_shape': count(), 'self_protection': count(),
                         'harness_prompt_rejected': 0},
            'shadow': {'files': 0, 'records': 0, 'unparseable': 0, 'by_track': {}}}
     evidence = out['evidence']
@@ -880,6 +937,9 @@ def evidence_report(directory, agent_logs=()):
                 evidence['approval_attributed'][str(row.get('attributed'))] += 1
             elif kind == 'tool_dispatch':
                 dispatches.append(key)
+                hits = row.get('self_protection')
+                known = selfguard.TITLES if selfguard is not None else {}
+                evidence['self_protection'].update(h for h in (hits if isinstance(hits, list) else ()) if h in known)
             elif kind == 'compaction_rotation':
                 evidence['compaction_carried_rows'] += _count(row.get('carried_rows'))
     def percentiles(values):

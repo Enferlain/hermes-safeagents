@@ -4,6 +4,12 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ## [Unreleased]
 
+### Added
+
+- Self-protection for the plugin itself (OpenSpec `plugin-self-protection`; hermes-safeagents-p85).
+  - The tamper check found that a hand-started headless `hermes serve` returns its dashboard token at `GET /` to any local caller, so an agent-run `curl` could use this plugin's API: labels, follow-ups, replay, stack start. More fundamentally, the agent runs as the owner's user.
+  - `selfguard.py` flags tool calls that target the plugin's files, settings or API: as a SafeAgents atif-scan plugin, now passed by the stack's proxy start (HIGH, FLAG while log-only), and in the evidence collector (`self_protection` on dispatch rows, counted in `evidence-report`).
+
 ### Fixed
 
 - Collector-trial readiness (OpenSpec `collector-trial-readiness`; hermes-safeagents-wc0):

@@ -166,7 +166,9 @@ class SecurityService:
             {'id': 'proxy', 'label': 'SafeAgents proxy', 'port': 8788,
              'argv': [str(venv_python), '-m', 'safeagents.cli', 'start', 'https://api.z.ai', '8788',
                       '--log-only', '--judge-url', 'http://127.0.0.1:18873',
-                      '--journal', 'trial/journal.jsonl'],
+                      '--journal', 'trial/journal.jsonl',
+                      # Self-protection for this plugin's own files, settings and API (selfguard.py).
+                      '--plugin', f"{self.package_root / 'selfguard.py'}:checks"],
              'env': {'SSL_CERT_FILE': '/etc/ssl/certs/ca-certificates.crt'}, 'log': None},
         ]
 
