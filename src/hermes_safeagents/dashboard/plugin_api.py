@@ -101,6 +101,11 @@ def status(session_id: str | None = None):
     return call('status', session_id=session_id)
 
 
+@router.get('/overview')
+def overview(session_id: str | None = None):
+    return call('overview', session_id=session_id)
+
+
 @router.get('/events')
 def events(session_id: str | None = None, all_sessions: bool = False,
            include_probes: bool = False, limit: int = Query(50, ge=1, le=500)):

@@ -10,6 +10,7 @@ import socket
 import sqlite3
 import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -28,6 +29,23 @@ except ImportError:
     _identity = importlib.util.module_from_spec(_identity_spec)
     _identity_spec.loader.exec_module(_identity)
     identifier = _identity.identifier
+
+
+_SIBLING_LOCK = threading.Lock()
+
+
+def _sibling(name):
+    """Load a sibling module by path (the installed plugin directory is not an importable package name).
+    Locked, and published only after it executed, so concurrent first requests never see a partial module."""
+    import importlib.util as _util
+    key = f'_hermes_safeagents_{name}'
+    with _SIBLING_LOCK:
+        if key not in sys.modules:
+            spec = _util.spec_from_file_location(key, Path(__file__).with_name(f'{name}.py'))
+            module = _util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules[key] = module
+        return sys.modules[key]
 
 
 def bounded_inspection(row, limit=262144):
@@ -569,11 +587,16 @@ class SecurityService:
 
     def status(self, session_id=None):
         records, subsystems = self._snapshot()
-        events = None
+        return self._status(session_id, records, subsystems, self._events_or_none(records, subsystems))
+
+    def _events_or_none(self, records, subsystems):
         try:
-            events = self._event_rows(records, subsystems)
+            return self._event_rows(records, subsystems)
         except SecurityError:
             subsystems['activity'] = {'healthy': False, 'detail': 'Activity records unavailable or invalid.'}
+            return None
+
+    def _status(self, session_id, records, subsystems, events):
         def count(name, function):
             exists = (any((self.store_path / file).exists() for file in ('qev.jsonl', 'replays.jsonl'))
                       if name == 'replays' else (self.store_path / (name + '.jsonl')).exists())
@@ -609,6 +632,20 @@ class SecurityService:
                 'components': [{'id': 'store', 'label': 'Private capture store', 'healthy': healthy,
                                 'detail': 'Available.' if healthy else 'Capture records unavailable or invalid.'}] + health,
                 'subsystems': subsystems, 'counts': counts, 'pending': []}
+
+    def overview(self, session_id=None):
+        """Ready-to-draw projection for the redesigned pane (overview.py); read-only."""
+        overview, selfguard = _sibling('overview'), _sibling('selfguard')
+        records, subsystems = self._snapshot()  # one snapshot for status and events
+        events = self._events_or_none(records, subsystems)
+        status = self._status(session_id, records, subsystems, events)
+        sources = {'native': (self.store_path / 'security-events.jsonl').exists(),
+                   'journal': any((self.repo_root / 'trial' / name).exists()
+                                  for name in ('journal.jsonl', 'local-journal.jsonl'))}
+        return overview.build(status, events, session_id=identifier(session_id),
+                              catalogue=overview.load_catalogue(extra=selfguard.TITLES), sources=sources,
+                              evidence=overview.evidence_state(self.store_path / 'authorization-evidence.jsonl',
+                                                               os.environ.get('HERMES_SAFEAGENTS_EVIDENCE') == '1'))
 
     def _correlator(self):
         """Tier-1 capture attribution: causal per-session request binding.

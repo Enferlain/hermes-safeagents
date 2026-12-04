@@ -6,6 +6,11 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Pane overview API (OpenSpec `pane-overview`; hermes-safeagents-5k9): `GET /overview`, a ready-to-draw projection for the redesigned pane.
+  - Coverage state with a reason, protection layers, today's counts with 24 hourly buckets, open findings, and this session's activity by turn.
+  - Findings carry plain titles from a catalogue generated from the installed check specs (for example "Possible credential-like value" instead of `observation.credentials_exposed`), and template explanations from recorded fields.
+  - Read-only. The current UI is unchanged.
+
 - Self-protection for the plugin itself (OpenSpec `plugin-self-protection`; hermes-safeagents-p85).
   - The tamper check found that a hand-started headless `hermes serve` returns its dashboard token at `GET /` to any local caller, so an agent-run `curl` could use this plugin's API: labels, follow-ups, replay, stack start. More fundamentally, the agent runs as the owner's user.
   - `selfguard.py` flags tool calls that target the plugin's files, settings or API: as a SafeAgents atif-scan plugin, now passed by the stack's proxy start (HIGH, FLAG while log-only), and in the evidence collector (`self_protection` on dispatch rows, counted in `evidence-report`).

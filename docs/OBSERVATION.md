@@ -139,3 +139,22 @@ The agent runs as your OS user, so it can reach anything you can. A hand-started
 
 The SafeAgents proxy loads it as `--plugin …/selfguard.py:checks`, producing HIGH findings: FLAG while log-only. The evidence collector records the matches as `self_protection` on dispatch rows, and `evidence-report` counts them. The collector scans every argument string and key, up to 256 KiB of text per call, and records `self_protection_truncated` when that budget runs out. The proxy scans the whole call. Both are heuristic: quote splitting, globs or encodings can evade them, so treat a match as a signal, not a guarantee. Expect some noise when Hermes works on the plugin's own repository.
 
+## Pane overview API (pane-overview)
+
+`GET /api/plugins/hermes-safeagents/overview?session_id=` returns one read-only, ready-to-draw projection for the redesigned pane:
+- **`state`:** `watching`, `partly_watching`, `not_watching` or `unknown`, with a `reason`.
+  - It follows the existing route rules: observing needs verified managed-run identity.
+  - Only the active route's components can degrade it.
+  - With no known route, the service's own reason is used.
+- **`layers`:** Guard, Judge, Evidence and Enforcement. Evidence is `ok` only when the evidence file was written within the last hour; a setting alone is not taken as recording.
+- **`today`:**
+  - `calls`, `findings` (WARN, FLAG or BLOCK verdicts) and `block_level`, counted since local midnight in the server's time zone (`since`, `tz_offset_s`);
+  - a separate `rolling_24h` series with calls per hour and the hours that had findings.
+
+  Counts are `null` when their source file is missing.
+- **`needs_you`:** open findings, each with a plain title and a one-line explanation. `count` is `null` and `complete` is false when the review records are unhealthy.
+- **`activity`:** this session's calls, grouped by turn; `null` when the records are unavailable.
+
+Unknown values are `null`, never zero. Verdicts are SafeAgents' scores, not outcomes: while monitoring only observes, nothing is stopped, and the explanations say so (for example "Scored block-level; monitoring only observes, so nothing was stopped").
+
+Titles come from `finding_titles.json`, which `scripts/build_finding_titles.py` generates from the installed SafeAgents and atif-scan check specs (run it with the trial venv's Python after an upgrade), plus the rule-reason table and the self-protection titles. Explanations are fixed templates over recorded fields. No model writes them.
