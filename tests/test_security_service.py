@@ -1,6 +1,7 @@
 """Synthetic fixtures only; never read the owner's private observation records."""
 import importlib.util
 import json
+import sys
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 PKG = ROOT.parent / 'src' / 'hermes_safeagents'
-PYTHON = '/nix/store/ak6rvbv8nzzxdsac1rhkp58vmjy6f86j-hermes-agent-env/bin/python3.14'
+PYTHON = sys.executable  # never a machine-specific path: CI has no Nix store
 
 
 def load(name, path):
