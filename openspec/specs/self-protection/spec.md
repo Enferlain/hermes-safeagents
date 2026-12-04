@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change plugin-self-protection. Update Purpose after archive.
+Defines how tool calls that target the security plugin itself (its files, settings and API) are detected. Agents run as the owner's OS user, so the tool call is the only boundary where this can be observed. The detection is a heuristic signal, not a guarantee.
 
 ## Requirements
 
