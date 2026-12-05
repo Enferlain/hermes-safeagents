@@ -67,6 +67,23 @@ def _short(text, limit):
     return cleaned if len(cleaned) <= limit else cleaned[:limit - 1].rstrip() + '…'
 
 
+# Code previews: skip what every script starts with, prefer the line a reviewer would look at first.
+BOILERPLATE = re.compile(r'^\s*(#|$|import\s|from\s+\S+\s+import\s|"""|\'\'\'|if\s+__name__\s*==)')
+NOTEWORTHY = re.compile(r'(?i)(environ|getenv|secret|token|passw|api[_-]?key|credential|subprocess|os\.system|popen|'
+                        r'requests\.|urllib|httpx|socket|curl|wget|open\([^\n]{0,200}["\'][wa]|write|unlink|rmtree|remove\(|chmod|eval\(|exec\()')
+
+
+def code_preview(code):
+    """The most telling line of a code argument, with how many more lines there are."""
+    lines = [line for line in code[:PARSE_LIMIT].splitlines() if line.strip()]
+    body = [line for line in lines if not BOILERPLATE.match(line)]
+    # Only each line's head is searched: bounded work however long a line is.
+    pick = next((line for line in body if NOTEWORTHY.search(line[:300])), body[0] if body else (lines[0] if lines else ''))
+    rest = len(lines) - 1
+    text = _short(pick, PREVIEW_CHARS - 14 if rest > 0 else PREVIEW_CHARS)
+    return f'{text}  (+{rest} lines)' if text and rest > 0 else text
+
+
 def preview(tool, arguments):
     """One line saying what the call targeted, e.g. ``pytest -q tests/x.py`` or ``src/a.py``; None if unknown.
 
@@ -87,8 +104,8 @@ def preview(tool, arguments):
         if isinstance(value, list) and value and all(isinstance(v, str) for v in value[:5]):
             value = ' '.join(value[:5])
         if isinstance(value, str) and value.strip() and not _sensitive(key, value):
-            if key in ('code', 'script'):  # first meaningful line of code
-                value = next((line for line in value.splitlines() if line.strip() and not line.lstrip().startswith('#')), value)
+            if key in ('code', 'script'):
+                return code_preview(value)
             return _short(value, PREVIEW_CHARS)
     for key, value in list(arguments.items())[:20]:
         if isinstance(value, str) and value.strip() and not _sensitive(key, value):

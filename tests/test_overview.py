@@ -366,7 +366,15 @@ class ContextTests(unittest.TestCase):
     def test_preview_picks_the_target_and_redacts(self):
         self.assertEqual(ctx.preview('terminal', json.dumps({'command': 'pytest -q   tests/x.py', 'timeout': 30})), 'pytest -q tests/x.py')
         self.assertEqual(ctx.preview('read_file', {'path': 'src/a.py', 'offset': 1}), 'src/a.py')
-        self.assertEqual(ctx.preview('execute_code', {'code': '# note\n\nimport os\nprint(1)'}), 'import os')
+        self.assertEqual(ctx.preview('execute_code', {'code': '# note\n\nimport os\nprint(1)'}), 'print(1)  (+2 lines)', 'imports skipped')
+        code = 'import subprocess, os\nfrom pathlib import Path\nx = 1\nkey = os.environ["API_KEY"]\nprint(x)'
+        self.assertEqual(ctx.preview('execute_code', {'code': code}), 'key = os.environ["API_KEY"]  (+4 lines)', 'the noteworthy line first')
+        self.assertEqual(ctx.preview('execute_code', {'code': 'import os'}), 'import os', 'only imports: show them')
+        bearer = ctx.preview('execute_code', {'code': 'import requests\nheaders = {"Authorization": "Bearer abcdefghijklmnop1234567890"}\nrequests.get(u, headers=headers)'})
+        self.assertNotIn('abcdefghijklmnop1234567890', bearer)
+        start = time.time()
+        ctx.preview('execute_code', {'code': 'open(' * 13000})
+        self.assertLess(time.time() - start, 0.5, 'bounded work on a pathological line')
         self.assertEqual(ctx.preview('custom', {'password': 'hunter2', 'query': 'select 1'}), 'select 1')
         self.assertIsNone(ctx.preview('custom', {'api_key': 'abcdefgh12345678'}))
         self.assertNotIn('hunter2hunter2', ctx.preview('terminal', {'command': 'mysql -uroot -phunter2hunter2 db'}))
