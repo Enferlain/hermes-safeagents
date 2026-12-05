@@ -109,3 +109,17 @@ In the wide layout, open findings SHALL scroll horizontally in a single row of c
 #### Scenario: More findings than fit
 - **WHEN** four findings are open in a wide pane
 - **THEN** they sit in one horizontally scrollable row with Previous and Next buttons
+
+### Requirement: Full call and context in Details
+A Details finding card SHALL offer to show the finding's full call and context. The panel SHALL load only when opened, and SHALL show:
+- what the call ran;
+- why it was flagged;
+- the judge's view;
+- what it was for, with the source of that text;
+- the linked conversation, or a statement that none was found.
+
+Unknown identity rows SHALL be hidden for journal findings.
+
+#### Scenario: Opening a finding
+- **WHEN** the owner chooses "Show full call & context"
+- **THEN** the panel loads and shows each of those parts
