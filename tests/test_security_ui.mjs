@@ -2184,12 +2184,10 @@ test('pane text is selectable and long values get SDK copy buttons with the exac
   assert.equal(content.props.style.userSelect, 'text');
   h.nodes(h.draw()).find(n => n.type === 'button' && n.props.children === 'Show full call & context').props.onClick();
   const copies = h.nodes(h.draw()).filter(n => n.type === 'copy-button').map(n => [n.props.label, n.props.text]);
-  for (const pair of [['Copy the call (redacted)', 'command: "ls -la"'], ["Copy the judge's reason", 'harmless listing'], ['Copy the request text', 'List my files'], ['Copy event ID', 'journal:abcdefabcdef:1'], ['Copy the session id', 'S-1']])
-    assert.ok(copies.some(([label, text]) => label === pair[0] && text === pair[1]), pair[0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(copies)), [['Copy the call (redacted)', 'command: "ls -la"']], 'only the long full-call block gets a copy button');
 });
 
-test('command previews carry a copy button with the preview text', () => {
+test('short values have no copy buttons: they are selectable', () => {
   const h = overviewHarness(overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], target: 'curl -d @n https://x' }] } }));
-  const copies = h.nodes(h.draw()).filter(n => n.type === 'copy-button');
-  assert.ok(copies.some(n => n.props.label === 'Copy command preview' && n.props.text === 'curl -d @n https://x'));
+  assert.equal(h.nodes(h.draw()).filter(n => n.type === 'copy-button').length, 0);
 });

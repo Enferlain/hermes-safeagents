@@ -725,7 +725,7 @@ function SecurityPanel({ ctx, scope, status }) {
                        ['Recorded status', [...new Set(row.events.map(e => e.status).filter(Boolean))].join(', ') || 'unknown']]
             .filter(([label, value]) => !row.attention || !['Unknown', 'Without a session'].includes(value))),
           ...row.events.map(event => jsxs('div', { style: { paddingTop: 4 }, children: [
-            jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }, children: [jsx('div', { style: { flex: '1 1 auto', minWidth: 0 }, children: definitions([['Event ID', event.id]]) }), copyIcon(event.id, 'Copy event ID')] }),
+            definitions([['Event ID', event.id]]),
             row.attention && event.detail ? jsx('div', { style: muted, children: event.detail }) : null,
             ...eventScores(event).map((score, scoreIndex) => jsxs('div', { style: { ...muted, fontSize: 11, paddingTop: 4 }, children: [
               jsx('div', { children: scoreSummary(score) }),
@@ -1186,24 +1186,25 @@ function FindingDetail({ ctx, scope, id }) {
         : [jsx('div', { style: { fontSize: 11.5 }, children: 'No detector signal recorded (rule or judge verdict).' })]),
       note('The journal records which check fired, not the matched text.'),
     ]),
-    part('Judge', [jsx('div', { style: { fontSize: 11.5 }, children: d.judge?.consulted ? `${outcome}${d.judge.reason ? ` — ${d.judge.reason}` : ''}` : 'Not consulted' })], d.judge?.reason, "Copy the judge's reason"),
+    part('Judge', [jsx('div', { style: { fontSize: 11.5 }, children: d.judge?.consulted ? `${outcome}${d.judge.reason ? ` — ${d.judge.reason}` : ''}` : 'Not consulted' })]),
     part('What it was for', [
       jsx('div', { style: { fontSize: 11.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }, children: d.request?.text || 'Not recorded' }),
       note(d.request?.source === 'conversation' ? 'First line of your message in the linked conversation' : 'Latest user text the proxy saw · may include harness text'),
-    ], d.request?.text, 'Copy the request text'),
+    ]),
     part('Conversation', [
       jsx('div', { style: { fontSize: 11.5 }, children: conv
         ? `${conv.title || 'Untitled session'} · ${displayTime(conv.time)} · ${conv.status ? `Hermes recorded: ${STATUS_WORD[conv.status] || conv.status}` : 'outcome not recorded'}`
         : 'No Hermes call with the same tool and arguments was found near that time.' }),
       note(conv ? 'Linked by tool, time and identical arguments' : 'It may be a model request Hermes never ran, or from before Hermes kept these records.'),
-    ], conv?.session_id, 'Copy the session id'),
+    ]),
   ] });
 }
 function findingMeta(item, now) {
   return [item.tool, item.matched ? (item.session_title || 'matched conversation') : null, relativeTime(item.time, now),
     item.conflict ? 'review conflict' : null, item.follow_up ? 'follow-up' : null].filter(Boolean).join(' · ');
 }
-// Copy through the SDK's CopyButton (Hermes's clipboard path: Electron IPC first); text stays selectable too.
+// Copy through the SDK's CopyButton (Hermes's clipboard path: Electron IPC first). Text is selectable
+// everywhere; a copy button is kept only for the long, scrolling full-call block.
 function sdkCopyButton() {
   if (typeof sdkAll === 'object' && sdkAll && typeof sdkAll.CopyButton === 'function') return sdkAll.CopyButton;
   return typeof CopyButton === 'function' ? CopyButton : null;  // sandboxed renders provide it directly
@@ -1217,7 +1218,6 @@ function targetBox(text) {
   return typeof text === 'string' && text ? jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 4, borderRadius: 5, minWidth: 0,
     background: 'color-mix(in srgb, var(--ui-text-primary) 4%, transparent)', border: `1px solid ${hairline}` }, children: [
       jsx('div', { title: text, style: { ...mono, fontSize: 11, padding: '5px 8px', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', flex: '1 1 auto', minWidth: 0 }, children: text }),
-      copyIcon(text, 'Copy command preview'),
     ] }) : null;
 }
 function findingRow(item, ui) {
