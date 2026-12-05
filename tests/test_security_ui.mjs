@@ -467,7 +467,7 @@ test('poll endpoints preserve current scope, all-session and verification defaul
   assert.equal(params.get('all_sessions'), 'false');
   assert.equal(params.get('include_probes'), 'false');
   assert.equal(params.get('limit'), '50');
-  h.nodes(tree).find(n => n.type === 'select').props.onChange({ target: { value: 'all' } });
+  h.nodes(tree).find(n => n.type === 'select' && n.props['aria-label'] === 'Activity scope').props.onChange({ target: { value: 'all' } });
   tree = h.draw();
   h.nodes(tree).find(n => n.type === 'input').props.onChange({ target: { checked: true } });
   h.draw();
@@ -497,6 +497,16 @@ test('empty activity is not confused with backend failure and action errors rema
 });
 
 // Native <details> retains its children in the DOM but hides them until opened.
+// The Details tab folds health and diagnostics: tests reading them open every fold first.
+function openAll(tree) {
+  for (const node of (function walk(t) { return t == null || typeof t !== 'object' ? [] : Array.isArray(t) ? t.flatMap(walk) : [t, ...walk(t.props?.children)]; })(tree)) if (node.type === 'details') node.props.open = true;
+  return tree;
+}
+// Opens only the Details summary fold; the full per-component Diagnostics list inside stays closed.
+function openFold(tree) {
+  for (const node of (function walk(t) { return t == null || typeof t !== 'object' ? [] : Array.isArray(t) ? t.flatMap(walk) : [t, ...walk(t.props?.children)]; })(tree)) if (node.type === 'details' && node.props['aria-label'] === 'Diagnostics & exact wording') node.props.open = true;
+  return tree;
+}
 function visibleText(tree) {
   if (tree == null) return '';
   if (typeof tree !== 'object') return String(tree);
@@ -538,8 +548,8 @@ test('status summary uses quiet unboxed values with explicit observation and enf
   h.data.status.observation = { state: 'not_covered', provider: 'last-provider', detail: 'Provider routing diagnostic' };
   h.data.status.components = [{ id: 'proxy', label: 'Proxy', healthy: false, detail: 'Connection refused diagnostic' }];
   h.data.status.counts = { traffic_captures: 12, verification_captures: 3, replay_attempts: 4, label_events: 5 };
-  const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(tree);
-  assert.ok(nodes.some(n => n.type === 'h3' && n.props.children === 'Status'));
+  const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(openFold(tree));
+  assert.ok(nodes.some(n => n.type === 'h3' && n.props.children === 'Protection layers'));
   assert.equal(nodes.some(n => n.type === 'h3' && n.props.children === 'Coverage'), false);
   for (const value of ['Not covered', 'Not enabled', 'Unknown model']) {
     const state = nodes.find(n => n.type === 'span' && n.props.children === value);
@@ -549,10 +559,10 @@ test('status summary uses quiet unboxed values with explicit observation and enf
   }
   assert.equal(nodes.some(n => n.type === 'h2' && n.props.children === 'Security'), false, 'native pane already supplies the title');
   for (const label of ['Observation', 'Not covered', 'Enforcement', 'Not enabled', 'Judge captures', '12', 'Verification', '3', 'Replay', '4', 'Reviews', '5', 'Proxy', 'Unavailable']) assert.ok(text.includes(label), label);
-  const diagnostics = nodes.find(n => n.type === 'details' && visibleText(n).includes('Diagnostics'));
+  const diagnostics = nodes.filter(n => n.type === 'details' && visibleText(n).includes('Diagnostics')).at(-1); // the inner list
   assert.ok(diagnostics, 'diagnostics are expandable');
   assert.doesNotMatch(text, /Connection refused diagnostic|Provider routing diagnostic|last-provider/);
-  diagnostics.props.open = true;
+  openAll(diagnostics);
   assert.match(visibleText(diagnostics), /Connection refused diagnostic/);
   assert.match(visibleText(diagnostics), /Provider routing diagnostic/);
   assert.match(visibleText(diagnostics), /last-provider/);
@@ -685,7 +695,7 @@ test('store health stays distinct from actual live judge identity and replay cho
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.status.subsystems = { activity: { healthy: true, detail: 'Activity ready' }, review: { healthy: false, detail: 'Review damaged' }, replay: { healthy: true, detail: 'Replay records ready' } };
   h.data.status.judge = { state: 'available', model: { id: 'qev', label: 'QEV', model_file_sha256: 'a'.repeat(64), native_template_sha256: 'b'.repeat(64) }, threshold: 0.88, detail: 'Verified backend identity' };
-  const tree = chooseReplay(h, 'lite'), text = visibleText(tree);
+  const tree = chooseReplay(h, 'lite'), text = visibleText(openFold(tree));
   for (const label of ['Storage', '2 healthy', 'Live judge', 'QEV · Ready']) assert.ok(text.includes(label), label);
   assert.match(text, /Review records\s+Unavailable/);
   assert.ok(h.nodes(tree).some(n => n.props['aria-label'] === 'Review records: Unavailable'));
@@ -695,13 +705,13 @@ test('store health stays distinct from actual live judge identity and replay cho
   assert.ok(live, 'live identity is independently labeled');
   assert.match(visibleText(live), /QEV · Ready/);
   assert.equal(replaySelector(h, tree).props.value, 'lite');
-  const diagnostics = h.nodes(tree).find(n => n.type === 'details' && visibleText(n).includes('Diagnostics'));
-  diagnostics.props.open = true;
+  const diagnostics = h.nodes(tree).filter(n => n.type === 'details' && visibleText(n).includes('Diagnostics')).at(-1); // the inner list
+  openAll(diagnostics);
   assert.match(visibleText(diagnostics), /Verified backend identity/);
   for (const label of ['Activity records: Healthy', 'Review records: Unavailable', 'Replay records: Healthy', 'Review damaged']) assert.ok(visibleText(diagnostics).includes(label), label);
   assert.match(visibleText(diagnostics), /0.88.*provisional/i);
-  assert.ok(text.indexOf('Activity') < text.indexOf('Replay model'));
-  assert.ok(h.nodes(tree).findIndex(n => n.type === 'article') < h.nodes(tree).findIndex(n => n.type === 'h3' && n.props.children === 'Replay'));
+  assert.ok(text.indexOf('Replay model') < text.indexOf('Findings & activity'), 'Details summary (Replay) comes before findings and activity');
+  assert.ok(h.nodes(tree).findIndex(n => n.type === 'h3' && n.props.children === 'Replay') < h.nodes(tree).findIndex(n => n.type === 'article'));
 });
 
 test('live judge unavailable, mismatch and stale identities never inherit healthy record-store claims', () => {
@@ -851,7 +861,7 @@ test('health summary counts healthy components and keeps every component state a
     { id: 'capture', label: 'Observation adapter', healthy: false, detail: 'Adapter diagnostic' },
     { id: 'store', label: 'Private capture store', healthy: true, detail: 'Store diagnostic' },
   ];
-  const tree = h.draw(), text = visibleText(tree);
+  const tree = h.draw(), text = visibleText(openFold(tree));
   const health = h.nodes(tree).find(n => n.props['aria-label'] === 'Health summary');
   assert.ok(health);
   assert.match(visibleText(health), /1 healthy/);
@@ -1185,7 +1195,7 @@ test('monitoring hierarchy renders run Guard and Judge evidence before activity 
   h.data.status.route_activity = { attempts: 21, last_attempt: 1794355201 };
   h.data.status.judge = { state: 'available', model: replayModels[0] };
   h.data.status.counts = { traffic_captures: 8, verification_captures: 2, replay_attempts: 4, reviewed_events: 3 };
-  const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(tree);
+  const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(openAll(tree));
   const section = label => nodes.find(n => n.props['aria-label'] === label);
   assert.match(visibleText(section('Live judge')), /D3 Lite · Ready/);
   assert.match(visibleText(section('Guard monitoring')), /Current managed run/);
@@ -1202,8 +1212,9 @@ test('monitoring hierarchy renders run Guard and Judge evidence before activity 
   const audit = section('Evaluation & audit');
   assert.match(visibleText(audit), /Stored history/);
   assert.match(visibleText(audit), /8 Judge captures/);
-  assert.ok(nodes.indexOf(audit) > nodes.findIndex(n => n.type === 'article'));
-  assert.ok(nodes.indexOf(audit) < nodes.indexOf(section('Replay controls')));
+  // Details summary order (mockup): layers, verdicts, Replay, audit tiles, the diagnostics fold, then findings and activity.
+  assert.ok(nodes.indexOf(section('Replay controls')) < nodes.indexOf(audit));
+  assert.ok(nodes.indexOf(audit) < nodes.findIndex(n => n.type === 'article'));
   assert.match(text, /Replay pending captures/);
 });
 
@@ -1409,11 +1420,11 @@ test('recorder groups under Storage and technical failures stay out of review fi
   assert.match(visibleText(attention), /1 needs review/);
   const diagnostics = nodes.find(n => n.type === 'details' && n.nodes?.('summary') === undefined
     && h.nodes(n).some(child => child.type === 'summary' && child.props.children === 'Diagnostics'));
-  diagnostics.props.open = true;
+  openAll(diagnostics);
   assert.match(visibleText(diagnostics), /Failed judge attempts: 2 · recorded, excluded from review/);
   h.data.status.attention.failed_judge_attempts = null; h.draw();
   const reopened = h.nodes(h.draw()).find(n => n.type === 'details' && h.nodes(n).some(child => child.type === 'summary' && child.props.children === 'Diagnostics'));
-  reopened.props.open = true;
+  openAll(reopened);
   assert.match(visibleText(reopened), /Failed judge attempts: Unknown/);
 });
 
@@ -1532,7 +1543,7 @@ test('diagnostics discloses pane refresh and status data age', () => {
   const h = harness(); h.c.plugin.register(h.ctx); h.open();
   h.data.status.observed_at = Date.now() / 1000 - 30;
   const diag = h.nodes(h.draw()).find(n => n.type === 'details' && h.nodes(n).some(c => c.type === 'summary' && c.props.children === 'Diagnostics'));
-  diag.props.open = true;
+  openAll(diag);
   const text = visibleText(diag);
   assert.match(text, /Pane refresh: \d+s ago/, 'pane liveness must be visible');
   assert.match(text, /status data \d+s old/, 'status data age must be visible');
@@ -1642,7 +1653,7 @@ test('Start button posts once, shows starting state, and the pane recovers when 
   h.data.status = { observed_at: new Date().toISOString(), observation: { state: 'unknown' }, counts: {}, components: [] };
   text = visibleText(h.draw());
   assert.doesNotMatch(text, /Monitoring stack is off/, 'off block disappears once running');
-  assert.match(text, /Status/, 'normal status layout returns');
+  assert.match(text, /Protection layers/, 'normal status layout returns');
 });
 
 test('Start failure surfaces a local error and re-enables the button without changing other sections', async () => {
@@ -2043,4 +2054,49 @@ test('previews, turn requests, pinned findings and sessions render from the over
   const c = load();
   assert.equal(c.overviewView({ ...fixture, sessions_today: [{ title: 'no id' }] }), null);
   assert.ok(c.overviewView({ ...fixture, sessions_today: undefined }), 'older backends without sessions_today still validate');
+});
+
+test('Details summary: layers card, verdict scores, fold order and honest wording', () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.monitoring = monitoringFixture();
+  h.data.status.observation = { state: 'not_covered', provider: null, detail: 'RAW-ROUTE-DIAGNOSTIC' };
+  const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(tree);
+  for (const label of ['Observation status', 'Guard status', 'Live judge', 'Scanner status', 'Enforcement status']) assert.ok(nodes.some(n => n.props?.['aria-label'] === label), label);
+  assert.doesNotMatch(text, /RAW-ROUTE-DIAGNOSTIC/, 'raw route detail stays in the fold');
+  assert.doesNotMatch(text, /Hermes model traffic through the SafeAgents proxy/, 'no coverage description while not covered');
+  assert.match(text, /Verdict scores · this run/);
+  assert.match(text, /BLOCK\*/);
+  assert.match(text, /block-level score; while SafeAgents runs log-only nothing is stopped/);
+  assert.doesNotMatch(text, /nothing is blocked/);
+  const index = label => nodes.findIndex(n => n.props?.['aria-label'] === label);
+  assert.ok(index('Status overview') < index('Verdicts') && index('Verdicts') < index('Replay controls') && index('Replay controls') < index('Capture counts')
+    && index('Capture counts') < index('Diagnostics & exact wording') && index('Diagnostics & exact wording') < index('Needs review'));
+  const fold = nodes.find(n => n.props?.['aria-label'] === 'Diagnostics & exact wording');
+  assert.equal(fold.type, 'details');
+  assert.notEqual(fold.props.open, true, 'the fold starts closed');
+  openAll(fold);
+  assert.match(visibleText(fold), /RAW-ROUTE-DIAGNOSTIC/);
+});
+
+test('verdict fallback distinguishes a verified run without totals from no run', () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.monitoring = { ...monitoringFixture(), guard: {} };
+  assert.match(visibleText(h.draw()), /Verdict totals unavailable for this run/);
+  h.data.status.monitoring = null;
+  assert.match(visibleText(h.draw()), /No verified managed run · verdict totals unavailable/);
+});
+
+test('wide live table has column headers and highlights the pinned call', () => {
+  const now = Date.now() / 1000;
+  const h = harness(), c = h.c;
+  const activity = { session_id: 's', calls: 2, turns: [{ turn_id: 't', started: now - 60, count: 2, calls: [
+    { time: now - 60, tool: 'read_file', status: 'completed', target: 'a.md', finding: null },
+    { time: now - 30, tool: 'terminal', status: 'completed', target: 'curl x', finding: { id: 'f', tag: 'FLAG', title: 'Unfamiliar network host' } }] }] };
+  const tree = c.liveTable(activity, now);
+  const rows = h.nodes(tree).filter(n => n.props?.role === 'row');
+  assert.equal(rows.length, 3, 'header plus two calls');
+  assert.deepEqual(JSON.parse(JSON.stringify(h.nodes(rows[0]).filter(n => n.props?.role === 'columnheader').map(n => n.props.children))), ['Time', 'Tool', 'Target', 'Finding', 'Status']);
+  assert.match(visibleText(rows[1]), /terminal.*curl x.*Unfamiliar network host.*FLAG/, 'newest first, with the pinned finding');
+  assert.match(visibleText(c.liveTable(null, now)), /unavailable/);
+  assert.match(visibleText(c.liveTable({ session_id: null, turns: [] }, now)), /Open a conversation/);
 });

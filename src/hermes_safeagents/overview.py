@@ -17,6 +17,7 @@ CATALOGUE_PATH = Path(__file__).with_name('finding_titles.json')
 NEEDS_YOU_LIMIT = 20
 TURN_LIMIT = 12
 SESSIONS_LIMIT = 6
+STRIP_CALLS = 16  # newest calls drawn as blocks on a session card
 # A proxy journal record precedes Hermes's dispatch of the same call: the model output streams through
 # the proxy, then Hermes calls pre_tool_call. Matches need this window, the same tool, equal previews
 # when both are known, and uniqueness in both directions.
@@ -278,10 +279,15 @@ def activity(events, session_id, now, context=None, marks=None):
 def sessions_today(calls, matched, titles, now, findings_by_id):
     """Sessions with Hermes tool calls since local midnight, most recent first, with pinned findings."""
     midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    sessions = {}
-    for call in calls.values():
+    sessions, sequence = {}, {}
+    # Amber blocks only for findings still open (unlabelled or in conflict), like the count beside them.
+    pinned = {key for fid, key in matched.items() if findings_by_id.get(fid)
+              and (findings_by_id[fid].get('human_label') is None or findings_by_id[fid].get('review_conflict'))}
+    for key, call in calls.items():
         if call['time'] < midnight or not call['session_id']:
             continue
+        mark = 'finding' if key in pinned else 'error' if call.get('status') in ('error', 'blocked') else 'call'
+        sequence.setdefault(call['session_id'], []).append((call['first'], mark))
         entry = sessions.setdefault(call['session_id'], {'session_id': call['session_id'], 'title': titles.get(call['session_id']),
                                                         'calls': 0, 'findings': 0, 'last': call['time']})
         entry['calls'] += 1
@@ -290,6 +296,8 @@ def sessions_today(calls, matched, titles, now, findings_by_id):
         call, finding = calls[key], findings_by_id.get(fid)
         if call['session_id'] in sessions and finding and (finding.get('human_label') is None or finding.get('review_conflict')):
             sessions[call['session_id']]['findings'] += 1
+    for sid, entry in sessions.items():
+        entry['strip'] = [mark for _, mark in sorted(sequence.get(sid, []))[-STRIP_CALLS:]]
     ordered = sorted(sessions.values(), key=lambda s: s['last'], reverse=True)
     return ordered[:SESSIONS_LIMIT]
 

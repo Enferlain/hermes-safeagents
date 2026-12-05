@@ -193,3 +193,7 @@ Each string is cut, credential-redacted with the shadow scorer's patterns and ke
 `/events`, `/status` and the CLI report stay free of arguments. Set `HERMES_SAFEAGENTS_PREVIEWS=0` to turn all previews off.
 
 A finding is pinned to a call only when the tool matches, Hermes dispatched the call 2 s before to 15 s after the journal record, both previews are known and agree, and the match is unique both ways. Otherwise it stays unassociated.
+
+**Details tab and wide layout (pane-details-wide).**
+- **Details** opens on a summary: protection layers, verdicts for the current managed run, Replay, and audit tiles. Health groups, raw diagnostics and the Guard and Judge evidence are under **Diagnostics & exact wording**. Findings, follow-ups and activity, with all-session filters and raw inspection, follow below.
+- **The wide Overview** shows a headline band, then Needs you beside Sessions today (each session card has a strip of its newest calls), then a full-width table of this conversation's calls.

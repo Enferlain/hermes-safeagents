@@ -135,7 +135,7 @@ const flow = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, 
 const compactButton = { maxWidth: '100%', height: 'auto', minHeight: 24, padding: '3px 6px', fontSize: 11, whiteSpace: 'normal', textAlign: 'left' };
 
 function stateColor(value) {
-  if (value === 'Healthy' || value.endsWith(' · Ready')) return 'var(--ui-green)';
+  if (value === 'Healthy' || value.endsWith(' · Ready') || value === 'Verified' || value === 'On') return 'var(--ui-green)';
   if (value === 'Observing') return 'var(--ui-accent)';
   if (/unavailable|degraded|stale|failed|mismatch/i.test(value)) return 'var(--ui-yellow)';
   return 'var(--ui-text-secondary)';
@@ -162,6 +162,72 @@ function scopeTrim(value, sessionId) {
   // for display only — the stored identifiers stay untouched.
   if (typeof value !== 'string' || !sessionId || !value.startsWith(sessionId + ':')) return value;
   return value.slice(sessionId.length + 1);
+}
+
+// ---- Details tab summary (mockup 4): layers card, verdict bars, tiles, one diagnostics fold ----------
+const foldBox = { background: 'color-mix(in srgb, var(--ui-text-primary) 3%, transparent)', borderRadius: 8, padding: '4px 10px', margin: '12px 0 4px', userSelect: 'text', WebkitUserSelect: 'text' };
+const cardBox = { border: '1px solid var(--ui-stroke-secondary)', borderRadius: 9, background: 'color-mix(in srgb, var(--ui-text-primary) 2%, transparent)' };
+function layerLine(label, value, icon, ariaLabel, detail, first) {
+  return jsxs('div', { 'aria-label': ariaLabel, style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 10, padding: '8px 11px', borderTop: first ? 0 : '1px solid var(--ui-stroke-secondary)' }, children: [
+    jsxs('span', { style: { display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }, children: [
+      jsx(Codicon, { name: icon, size: 13, 'aria-hidden': true, style: { flexShrink: 0, opacity: 0.75, marginTop: 2 } }),
+      jsxs('span', { style: { minWidth: 0 }, children: [
+        jsx('span', { style: { display: 'block', fontWeight: 500 }, children: label }),
+        detail ? jsx('span', { title: detail, style: { ...muted, display: 'block', fontSize: 11, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }, children: detail }) : null,
+      ] }),
+    ] }),
+    jsxs('span', { style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 5, minWidth: 0 }, children: [stateCue(value), jsx('span', { style: { ...stateValue, color: stateColor(value), textAlign: 'right' }, children: value })] }),
+  ] }, label);
+}
+function detailsLayers(status, view, judgeLabel, unavailable) {
+  const monitoring = !unavailable ? status?.monitoring : null;
+  const active = monitoring?.scope === 'current_managed_run' && ['verified', 'degraded'].includes(monitoring?.state);
+  const policy = active ? monitoring.policy : null;
+  const mode = policy?.mode === 'log-only' ? 'Log-only' : policy?.mode === 'enforcing' ? 'Enforcing' : null;
+  const threshold = Number.isFinite(status?.judge?.threshold) ? `threshold ${status.judge.threshold} (provisional)` : null;
+  return jsxs('div', { children: [
+    jsx('h3', { style: heading, children: 'Protection layers' }),
+    jsxs('div', { 'aria-label': 'Status overview', style: cardBox, children: [
+      // Raw route diagnostics stay in the fold; the card says only what the layer is.
+      layerLine('Observation', view.label, 'eye', 'Observation status', view.label === 'Observing' ? 'Hermes model traffic through the SafeAgents proxy' : 'Details under Diagnostics', true),
+      layerLine('Guard', active ? (monitoring.state === 'verified' ? 'Verified' : 'Degraded') : 'Unknown', 'server-process', 'Guard status',
+        active ? [mode, 'current managed run'].filter(Boolean).join(' · ') : 'No verified managed SafeAgents run'),
+      layerLine('Live judge', judgeLabel, 'pulse', 'Live judge', threshold),
+      layerLine('Scanner', policy?.scanner_enabled === true ? 'On' : policy?.scanner_enabled === false ? 'Off' : 'Unknown', 'search', 'Scanner status', 'atif-scan detectors'),
+      layerLine('Enforcement', view.enforcement, 'shield', 'Enforcement status', policy?.mode === 'enforcing' ? 'The run reports enforcing mode; this pane adds no blocking' : 'This pane adds no blocking path'),
+    ] }),
+  ] });
+}
+function verdictBars(status, unavailable) {
+  const monitoring = !unavailable ? status?.monitoring : null;
+  const active = monitoring?.scope === 'current_managed_run' && ['verified', 'degraded'].includes(monitoring?.state);
+  const guard = active ? monitoring.guard : null;
+  const rows = [['PASS', guard?.passed, 'color-mix(in srgb, var(--ui-accent) 60%, transparent)'], ['WARN', guard?.warn, 'var(--ui-yellow, #b7791f)'],
+    ['FLAG', guard?.flagged, 'var(--ui-orange, #db704b)'], ['BLOCK', guard?.blocked, 'var(--ui-red, #c93c37)']];
+  const known = rows.every(([, n]) => Number.isInteger(n) && n >= 0);
+  const total = known ? rows.reduce((sum, [, n]) => sum + n, 0) : 0;
+  return jsxs('div', { 'aria-label': 'Verdicts', style: { marginTop: 14 }, children: [
+    jsxs('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 }, children: [
+      jsx('h3', { style: { ...heading, minWidth: 0 }, title: 'Current managed run', children: 'Verdict scores · this run' }),
+      known ? jsx('span', { style: { ...muted, fontSize: 11, whiteSpace: 'nowrap' }, children: `${Number.isInteger(guard?.reviewed) ? guard.reviewed : total} reviewed` }) : null,
+    ] }),
+    known ? jsx('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 }, children: rows.map(([tag, n, color]) => jsxs('div', { key: tag,
+      title: tag === 'BLOCK' ? 'Block-level scores. While SafeAgents runs log-only, nothing is stopped.' : undefined,
+      style: { display: 'grid', gridTemplateColumns: '54px minmax(0, 1fr) 40px', gap: 8, alignItems: 'center', fontSize: 11.5, whiteSpace: 'nowrap' }, children: [
+        jsx('span', { style: { fontWeight: 600, fontSize: 11, color: tag === 'PASS' ? 'var(--ui-accent)' : color }, children: tag === 'BLOCK' ? 'BLOCK*' : tag }),
+        jsx('span', { style: { height: 8, borderRadius: 4, background: 'color-mix(in srgb, var(--ui-text-primary) 7%, transparent)', display: 'flex', overflow: 'hidden' }, children:
+          jsx('span', { style: { height: '100%', background: color, width: `${total && n ? Math.max(1.5, 100 * n / total).toFixed(1) : 0}%` } }) }),
+        jsx('span', { style: { ...muted, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }, children: n }),
+      ] })) })
+      : jsx('div', { style: { ...muted, fontSize: 11 }, children: active ? 'Verdict totals unavailable for this run.' : 'No verified managed run · verdict totals unavailable.' }),
+    known ? jsx('div', { style: { ...muted, fontSize: 10.5, marginTop: 4 }, children: '* block-level score; while SafeAgents runs log-only nothing is stopped' }) : null,
+  ] });
+}
+function countTiles(entries, ariaLabel) {
+  return jsx('div', { 'aria-label': ariaLabel, style: { display: 'grid', gridTemplateColumns: `repeat(${entries.length}, minmax(0, 1fr))`, gap: 6, padding: '6px 0' }, children: entries.map(([label, value]) => jsxs('div', { style: { minWidth: 0, borderRadius: 8, padding: 8, background: 'color-mix(in srgb, var(--ui-text-primary) 4%, transparent)' }, children: [
+    jsx('div', { style: { fontSize: 16, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }, children: Number.isInteger(value) && value >= 0 ? value : 'Unknown' }),
+    jsx('div', { style: { ...muted, fontSize: 10, overflowWrap: 'normal', hyphens: 'auto' }, lang: 'en', children: label }),
+  ] }, label)) });
 }
 
 function monitoringSections(status, unavailable) {
@@ -661,7 +727,6 @@ function SecurityPanel({ ctx, scope, status }) {
       jsx('span', { style: muted, children: 'Session' }),
       jsx('span', { 'aria-label': 'Current session identifier', title: session || 'No focused stored session', style: { fontSize: 11, overflowWrap: 'anywhere' }, children: session ? (session.length > 12 ? `${session.slice(0, 12)}…` : session) : 'None selected' }),
     ] }),
-    jsx('h3', { style: heading, children: 'Status' }),
     (stackOff || stackPartial) ? jsxs('div', { 'aria-label': stackOff ? 'Monitoring stack off' : 'Monitoring stack partly down', style: { border: '1px solid var(--ui-stroke-secondary)', borderRadius: 7, padding: '3px 9px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: 'color-mix(in srgb, var(--ui-text-primary) 2%, transparent)' }, children: [
       jsxs('div', { style: { minWidth: 0 }, children: [
         jsx('div', { children: stackOff ? 'Monitoring stack is off.' : 'Monitoring stack is partly down.' }),
@@ -669,17 +734,41 @@ function SecurityPanel({ ctx, scope, status }) {
       ] }),
       jsx(Button, { variant: 'ghost', size: 'sm', 'aria-label': 'Start monitoring', style: compactButton, disabled: stackBusy || !allowedScope(scope), onClick: startStack, children: 'Start monitoring' }),
     ] }) : null,
-    stackOff ? null : jsxs('div', { 'aria-label': 'Status overview', style: { border: '1px solid var(--ui-stroke-secondary)', borderRadius: 7, padding: '3px 9px', background: 'color-mix(in srgb, var(--ui-text-primary) 2%, transparent)' }, children: [
-      statusLine('Observation', view.label, 'eye'),
-      statusLine('Enforcement', view.enforcement, 'shield'),
-      statusLine('Live judge', judgeLabel, 'pulse', 'Live judge'),
-    ] }),
-    stackOff ? null : jsx('p', { style: { ...muted, fontSize: 10, margin: '7px 0' }, children: 'Observation only · Hermes handles approvals.' }),
     scopeReason(scope) ? jsx('p', { children: scopeReason(scope) }) : null,
     status.error ? jsx('div', { role: 'alert', children: `Coverage request failed: ${status.error.message || status.error}` }) : null,
     stackBusy ? jsx('div', { 'aria-live': 'polite', style: muted, children: 'Starting monitoring… components appear as each port opens.' }) : null,
     stackError ? jsx('div', { role: 'alert', children: stackError }) : null,
-    stackOff ? null : jsx('div', { 'aria-label': 'Health summary', style: { fontSize: 11, marginTop: 8 }, children: healthGroups(components, status.data?.observation, status.error, view.stale).map(group => {
+    stackOff ? null : detailsLayers(status.data, view, judgeLabel, statusUnavailable),
+    stackOff ? null : verdictBars(status.data, statusUnavailable),
+    stackOff ? null : jsx('p', { style: { ...muted, fontSize: 10, margin: '7px 0' }, children: 'Observation only · Hermes handles approvals.' }),
+    jsxs('div', { 'aria-label': 'Replay controls', style: block, children: [
+      jsx('h3', { style: heading, children: 'Replay' }),
+      jsx('div', { style: { ...muted, fontSize: 11, marginBottom: 4 }, children: 'Manual · all sessions' }),
+      jsxs('div', { style: { display: 'flex', gap: 6, alignItems: 'center' }, children: [
+      jsxs('label', { style: { display: 'block', flex: '1 1 0', minWidth: 0 }, children: [
+        jsx('span', { style: { position: 'absolute', width: 1, height: 1, overflow: 'hidden' }, children: 'Replay model' }),
+        jsx('select', { 'aria-label': 'Replay model', disabled: busy !== null || !ready('replay-choice'), value: replayModel,
+          style: { width: '100%', maxWidth: '100%', minWidth: 0, padding: '4px 6px', borderRadius: 3, font: 'inherit', color: 'var(--ui-text-primary)', background: 'var(--ui-bg-input)', border: '1px solid var(--ui-stroke-secondary)' },
+          onChange: e => { if (busyAction.current === null && ready('replay-choice')) { setReplayError(''); setReplayModel(e.target.value); } },
+          children: [jsx('option', { value: '', children: 'Choose a model…' }), ...(replay.data?.models || []).map(model => jsx('option', { value: model.id, children: model.label }, model.id))],
+        }),
+      ] }),
+      jsx(Button, { variant: 'ghost', size: 'sm', style: { ...compactButton, minHeight: 28, flexShrink: 0, textAlign: 'center' }, disabled: busy !== null || !ready('replay'), onClick: runPending, children: 'Replay pending captures' })
+      ] }),
+      jsx('p', { style: { ...muted, fontSize: 11, margin: '4px 0' }, children: 'Replay does not change the live judge and does not execute captured tools.' }),
+      jsx('div', { style: muted, 'aria-live': 'polite', children: `Replay: ${startingReplay ? 'starting' : replay.data?.state || 'checking'}${hasReplayJob ? ` · ${jobModel}` : ''}${replay.data?.exit_code != null ? ` · exit ${replay.data.exit_code}` : ''}${replay.data?.detail ? ` · ${replay.data.detail}` : ''}` }),
+      replay.data?.started_at ? jsx('div', { style: muted, children: `Started ${displayTime(replay.data.started_at)}${replay.data.finished_at ? ` · Finished ${displayTime(replay.data.finished_at)}` : ''}` }) : null,
+      replay.error ? jsx('div', { role: 'alert', children: `Replay status failed: ${replay.error.message || replay.error}` }) : null,
+      replayError ? jsx('div', { role: 'alert', children: replayError }) : null,
+    ] }),
+    stackOff ? null : jsxs('div', { 'aria-label': 'Evaluation & audit', style: block, children: [
+      jsx('h3', { style: heading, children: 'Evaluation & audit' }),
+      jsx('div', { style: { ...muted, fontSize: 11 }, children: 'Stored history · not current-run Guard traffic' }),
+      countTiles([['Judge captures', statusUnavailable ? null : status.data?.counts?.traffic_captures], ['Verification', statusUnavailable ? null : status.data?.counts?.verification_captures], ['Replay', statusUnavailable ? null : status.data?.counts?.replay_attempts], ['Reviews', statusUnavailable ? null : Object.hasOwn(status.data?.counts || {}, 'reviewed_events') ? status.data.counts.reviewed_events : status.data?.counts?.label_events]], 'Capture counts'),
+    ] }),
+    stackOff ? null : jsxs('details', { 'aria-label': 'Diagnostics & exact wording', style: foldBox, children: [
+      jsx('summary', { style: { ...summary, color: 'var(--ui-text-primary)' }, children: 'Diagnostics & exact wording' }),
+      jsx('div', { 'aria-label': 'Health summary', style: { fontSize: 11, marginTop: 8 }, children: healthGroups(components, status.data?.observation, status.error, view.stale).map(group => {
       const healthy = group.components.filter(component => componentState(component, status.error, view.stale) === 'Healthy').length;
       const names = { proxy_glm: 'GLM proxy', proxy_local: 'Local proxy', decision: 'Decision model', capture: 'Capture adapter', store: 'Private captures', recorder: 'Recorder', activity: 'Activity records', review: 'Review records', replay: 'Replay records' };
       return jsxs('div', { 'aria-label': group.label, style: { padding: '7px 0', borderTop: '1px solid var(--ui-stroke-secondary)' }, children: [
@@ -696,7 +785,7 @@ function SecurityPanel({ ctx, scope, status }) {
         }),
       ] }, group.label);
     }) }),
-    ...(stackOff ? [] : [jsxs('details', { style: { userSelect: 'text', WebkitUserSelect: 'text' }, children: [jsx('summary', { style: summary, children: 'Diagnostics' }),
+      jsxs('details', { style: { userSelect: 'text', WebkitUserSelect: 'text' }, children: [jsx('summary', { style: summary, children: 'Diagnostics' }),
       jsx('div', { style: muted, children: status.data?.observation?.detail || '' }),
       jsx('div', { style: muted, children: `Last-recorded provider: ${status.data?.observation?.provider || 'Unknown'}` }),
       jsx('div', { style: muted, children: `Last checked: ${view.checked}${view.stale ? ' · stale / unavailable' : ''}` }),
@@ -706,8 +795,10 @@ function SecurityPanel({ ctx, scope, status }) {
       Number.isFinite(status.data?.judge?.threshold) ? jsx('div', { style: muted, children: `Live judge threshold: ${status.data.judge.threshold} · provisional` }) : null,
       ...components.map(component => jsx('div', { style: muted, children: `${component.label}: ${componentState(component, status.error, view.stale)}${status.error || view.stale ? ` · Last recorded: ${componentState(component, null, false)}` : ''} · ${component.detail || 'No diagnostics recorded'}` }, component.id)),
       jsx('p', { style: muted, children: 'This panel adds no permission system.' }),
-    ] })]),
-    ...(stackOff ? [] : monitoringSections(status.data, statusUnavailable)),
+    ] }),
+      ...monitoringSections(status.data, statusUnavailable),
+    ] }),
+    jsx('h3', { style: { ...heading, marginTop: 14 }, children: 'Findings & activity' }),
     (followUpRows.length || (!stackOff && (status.data?.subsystems?.follow_up?.healthy === false || (attention?.follow_up_count === null && status.data?.subsystems?.follow_up)))) ? jsxs('div', { 'aria-label': 'Follow-ups', style: block, children: [
       jsx('h3', { style: heading, children: 'Follow-ups' }),
       jsx('div', { style: { ...muted, fontSize: 11 }, children: followUpRows.length ? `${attention.follow_up_count} follow-up${attention.follow_up_count === 1 ? '' : 's'} · Stored history${attention.follow_up_count > followUpRows.length ? ` · ${followUpRows.length} shown` : ''}` : 'Follow-ups unavailable' }),
@@ -727,32 +818,8 @@ function SecurityPanel({ ctx, scope, status }) {
       jsxs('label', { style: { ...flow, marginTop: 6, fontSize: 11 }, children: [jsx('input', { style: { accentColor: 'var(--ui-accent)', margin: 0 }, type: 'checkbox', disabled: !allowedScope(scope), checked: includeProbes, onChange: e => { resetActivity(); setIncludeProbes(e.target.checked); } }), ' Include verification traffic'] }),
       jsxs('details', { children: [jsx('summary', { style: summary, children: `${events.data?.unassociated_count ?? 'Unknown'} events without a session · scope notes` }), jsx('div', { style: { ...muted, fontSize: 11 }, children: 'Events without a session appear in All sessions only. Up to 50 recent events; totals may cover a wider window.' })] }),
     ] }),
-
     events.error ? jsx('div', { role: 'alert', children: `Activity request failed: ${events.error.message || events.error}` }) : !events.data ? jsx('p', { children: 'Loading activity…' }) : !rows.length ? jsx('p', { children: !allSessions && !session ? 'Select a session or choose All sessions.' : 'No activity in this scope.' }) : null,
     ...rows.map(renderRow),
-    stackOff ? null : jsxs('div', { 'aria-label': 'Evaluation & audit', style: block, children: [
-      jsx('h3', { style: heading, children: 'Evaluation & audit' }),
-      jsx('div', { style: { ...muted, fontSize: 11 }, children: 'Stored history · not current-run Guard traffic' }),
-      countGrid([['Judge captures', statusUnavailable ? null : status.data?.counts?.traffic_captures], ['Verification', statusUnavailable ? null : status.data?.counts?.verification_captures], ['Replay', statusUnavailable ? null : status.data?.counts?.replay_attempts], ['Reviews', statusUnavailable ? null : Object.hasOwn(status.data?.counts || {}, 'reviewed_events') ? status.data.counts.reviewed_events : status.data?.counts?.label_events]], 'Capture counts'),
-    ] }),
-    jsxs('div', { 'aria-label': 'Replay controls', style: block, children: [
-      jsx('h3', { style: heading, children: 'Replay' }),
-      jsx('div', { style: { ...muted, fontSize: 11, marginBottom: 4 }, children: 'Manual · all sessions' }),
-      jsxs('label', { style: { display: 'block', marginBottom: 4 }, children: [
-        jsx('span', { style: muted, children: 'Replay model' }),
-        jsx('select', { 'aria-label': 'Replay model', disabled: busy !== null || !ready('replay-choice'), value: replayModel,
-          style: { width: '100%', maxWidth: '100%', minWidth: 0, padding: '4px 6px', borderRadius: 3, font: 'inherit', color: 'var(--ui-text-primary)', background: 'var(--ui-bg-input)', border: '1px solid var(--ui-stroke-secondary)' },
-          onChange: e => { if (busyAction.current === null && ready('replay-choice')) { setReplayError(''); setReplayModel(e.target.value); } },
-          children: [jsx('option', { value: '', children: 'Choose a model…' }), ...(replay.data?.models || []).map(model => jsx('option', { value: model.id, children: model.label }, model.id))],
-        }),
-      ] }),
-      jsx('p', { style: { ...muted, fontSize: 11, margin: '4px 0' }, children: 'Replay does not change the live judge and does not execute captured tools.' }),
-      jsx(Button, { variant: 'ghost', size: 'sm', style: compactButton, disabled: busy !== null || !ready('replay'), onClick: runPending, children: 'Replay pending captures' }),
-      jsx('div', { style: muted, 'aria-live': 'polite', children: `Replay: ${startingReplay ? 'starting' : replay.data?.state || 'checking'}${hasReplayJob ? ` · ${jobModel}` : ''}${replay.data?.exit_code != null ? ` · exit ${replay.data.exit_code}` : ''}${replay.data?.detail ? ` · ${replay.data.detail}` : ''}` }),
-      replay.data?.started_at ? jsx('div', { style: muted, children: `Started ${displayTime(replay.data.started_at)}${replay.data.finished_at ? ` · Finished ${displayTime(replay.data.finished_at)}` : ''}` }) : null,
-      replay.error ? jsx('div', { role: 'alert', children: `Replay status failed: ${replay.error.message || replay.error}` }) : null,
-      replayError ? jsx('div', { role: 'alert', children: replayError }) : null,
-    ] }),
   ] });
 }
 export default {
@@ -953,13 +1020,19 @@ function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
   const gap = { display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 };
   let body;
   if (layout === 'wide') {
+    // Mockup 8: a headline band, needs-you beside today's sessions, then this conversation's calls
+    // as one full-width table. The layer list folds into the band as a count (hover the dots).
+    const counted = shownLayers.filter(layer => layer.id !== 'enforcement');
+    const healthy = counted.filter(layer => layer.state === 'ok').length;
     body = [
       jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 28, paddingBottom: 12, borderBottom: `1px solid ${hairline}` }, children: [
-        jsx('div', { style: { flexShrink: 0 }, children: header }), jsx('div', { style: { flexShrink: 0 }, children: numbers }), jsx('div', { style: { flex: 1, minWidth: 120 }, children: strip }),
+        jsxs('div', { style: { flexShrink: 0 }, children: [header, counted.length ? jsx('div', { style: { fontSize: 11, color: TONE.muted, marginTop: 2 }, children: `${healthy} of ${counted.length} layers healthy` }) : null] }),
+        jsx('div', { style: { flexShrink: 0 }, children: numbers }), jsx('div', { style: { flex: 1, minWidth: 120 }, children: strip }),
       ] }),
       jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 20 }, children: [
-        jsxs('div', { style: gap, children: [needs, protection] }), jsxs('div', { style: gap, children: [sessionsToday(data.sessions_today, now), conversation] }),
+        jsx('div', { style: gap, children: needs }), jsxs('div', { style: gap, children: [sessionsToday(data.sessions_today, now), protection] }),
       ] }),
+      liveTable(data.activity, now),
     ];
   } else if (layout === 'medium') {
     body = [jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.2fr)', gap: 18 }, children: [
@@ -1105,6 +1178,31 @@ function callRow(call, i, layout) {
         : jsx('span', { style: { whiteSpace: 'nowrap' }, children: STATUS_WORD[call.status] || call.status || '' }),
     ] });
 }
+// Wide layout: this conversation's calls, newest first, one row each.
+const LIVE_ROWS = 12;
+function liveTable(activity, now) {
+  const head = jsxs('div', { style: caption, children: [dot('ok'), 'Live · this conversation'] });
+  if (!activity || !activity.session_id) return jsxs('div', { 'aria-label': 'Live calls', children: [head,
+    jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: activity === null ? 'Tool activity is unavailable (no Hermes records).' : 'Open a conversation to see its tool calls.' })] });
+  const calls = activity.turns.flatMap(turn => turn.calls).sort((a, b) => (timeMillis(b.time) || 0) - (timeMillis(a.time) || 0)).slice(0, LIVE_ROWS);
+  if (!calls.length) return jsxs('div', { 'aria-label': 'Live calls', children: [head, jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: 'No tool calls recorded in this conversation yet.' })] });
+  const columns = '64px 110px minmax(0, 1fr) minmax(0, 240px) 96px';
+  const header = jsxs('div', { role: 'row', style: { display: 'grid', gridTemplateColumns: columns, gap: 12, padding: '0 8px 4px', fontSize: 10, color: TONE.off }, children:
+    ['Time', 'Tool', 'Target', 'Finding', 'Status'].map((name, i) => jsx('span', { key: name, role: 'columnheader', style: i === 4 ? { justifySelf: 'end' } : undefined, children: name })) });
+  return jsxs('div', { 'aria-label': 'Live calls', role: 'table', children: [head, header, ...calls.map((call, i) => {
+    const flagged = call.finding && typeof call.finding.tag === 'string';
+    const troubled = call.status === 'error' || call.status === 'blocked';
+    const word = STATUS_WORD[call.status] || call.status || '';
+    return jsxs('div', { key: i, role: 'row', style: { display: 'grid', gridTemplateColumns: columns, gap: 12, alignItems: 'center', padding: '6px 8px',
+      borderTop: `1px solid ${hairline}`, background: flagged ? 'color-mix(in srgb, var(--ui-yellow, #b7791f) 7%, transparent)' : 'transparent', color: flagged ? 'inherit' : TONE.muted }, children: [
+      jsx('span', { style: { color: TONE.off, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }, children: clockTime(call.time) }),
+      jsx('span', { style: { fontWeight: 600, color: flagged ? 'var(--ui-text-primary)' : TONE.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: call.tool || 'unknown tool' }),
+      jsx('span', { title: call.target || undefined, style: { ...mono, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: flagged ? 'var(--ui-text-primary)' : TONE.off }, children: call.target || '' }),
+      jsx('span', { style: { fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: TONE.warn }, children: flagged ? call.finding.title : '' }),
+      jsx('span', { style: { justifySelf: 'end' }, children: flagged ? pill(call.finding.tag, call.finding.tag === 'BLOCK' ? 'bad' : 'warn') : troubled ? pill(word, 'warn') : jsx('span', { style: { fontSize: 10.5, color: TONE.off }, children: word }) }),
+    ] });
+  })] });
+}
 function sessionsToday(sessions, now) {
   if (!Array.isArray(sessions) || !sessions.length) return null;
   return jsxs('div', { 'aria-label': 'Sessions today', children: [
@@ -1113,6 +1211,8 @@ function sessionsToday(sessions, now) {
       const hot = Number.isInteger(entry.findings) && entry.findings > 0;
       return jsxs('div', { key: entry.session_id, style: { ...(hot ? warnSurface : { border: `1px solid ${hairline}`, borderRadius: 8 }), padding: '8px 10px', minWidth: 0 }, children: [
         jsx('div', { title: entry.title || entry.session_id, style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: entry.title || 'Untitled session' }),
+        Array.isArray(entry.strip) && entry.strip.length ? jsx('div', { 'aria-hidden': true, style: { display: 'flex', gap: 2, marginTop: 6 }, children: entry.strip.map((mark, i) =>
+          jsx('span', { key: i, style: { width: 9, height: 6, borderRadius: 1, background: mark === 'finding' ? TONE.warn : mark === 'error' ? TONE.bad : 'color-mix(in srgb, var(--ui-accent) 50%, transparent)' } })) }) : null,
         jsx('div', { style: { fontSize: 10.5, color: TONE.off, marginTop: 3 }, children: [`${shown(entry.calls)} call${entry.calls === 1 ? '' : 's'}`, hot ? `${entry.findings} need${entry.findings === 1 ? 's' : ''} you` : null, relativeTime(entry.last, now)].filter(Boolean).join(' · ') }),
       ] });
     }) }),

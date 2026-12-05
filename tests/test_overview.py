@@ -294,7 +294,7 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(item['matched'])
         self.assertEqual(item['session_title'], 'Find saved game dev links')
         self.assertEqual(call['finding']['tag'], 'FLAG')
-        self.assertEqual(built['sessions_today'][0], {'session_id': 'S', 'title': 'Find saved game dev links', 'calls': 1, 'findings': 1, 'last': now - 50})
+        self.assertEqual(built['sessions_today'][0], {'session_id': 'S', 'title': 'Find saved game dev links', 'calls': 1, 'findings': 1, 'last': now - 50, 'strip': ['finding']})
         self.assertNotIn('PRIVATE TASK TEXT', json.dumps(built))
         events = json.dumps(self.service.events(all_sessions=True))
         self.assertNotIn('paste.example.net', events, '/events stays metadata-only')
