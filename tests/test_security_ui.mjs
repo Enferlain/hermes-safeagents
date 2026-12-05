@@ -1263,10 +1263,10 @@ test('Needs review leads native Activity with unassociated verdict, signals and 
   h.data.status.monitoring = monitoringFixture();
   h.data.status.attention = { healthy: true, scope: 'current_managed_run', needs_review: 1, events: [attentionEvent()] };
   const tree = h.draw(), nodes = h.nodes(tree);
-  const attention = nodes.find(n => n.props['aria-label'] === 'Needs review');
+  const attention = nodes.find(n => n.props['aria-label'] === 'Findings');
   assert.ok(attention);
   const text = visibleText(attention);
-  assert.match(text, /1 needs review/);
+  assert.match(text, /1 need you · same open findings as the Overview/);
   assert.match(text, /Current managed run.*Unassociated with Hermes sessions/);
   assert.match(text, /not current-session findings/);
   assert.doesNotMatch(text, /Captured call/);
@@ -1294,7 +1294,7 @@ test('journal-only finding explains the matched rule without claiming the action
     attentionEvent({ id: 'journal:unknown', signals: [], rule_reason: 'PRIVATE_FIXTURE' }),
     attentionEvent({ id: 'journal:network', signals: [], rule_reason: 'unsourced_host' }),
   ] };
-  const attention = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Needs review');
+  const attention = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Findings');
   const text = visibleText(attention);
   assert.match(text, /References the SafeAgents state folder or journal/);
   assert.match(text, /References a network host not found in the conversation/);
@@ -1308,7 +1308,7 @@ test('reviewed findings stay visible in follow-up outside the recent list', asyn
     follow_up_count: 1, follow_up_events: [attentionEvent({ follow_up: true, human_label: 'insufficient-context' })] };
   h.data.stack = { state: 'off', launchable: true, components: stackComponents() };
   let nodes = h.nodes(h.draw());
-  assert.equal(nodes.some(n => n.props['aria-label'] === 'Needs review'), false);
+  assert.equal(nodes.some(n => n.props['aria-label'] === 'Findings'), false);
   assert.equal(nodes.some(n => n.props['data-event-id'] === 'journal:ordinary'), false);
   const attention = nodes.find(n => n.props['aria-label'] === 'Follow-ups');
   assert.ok(attention);
@@ -1336,7 +1336,7 @@ test('attention trusts only backend canonical joins, removes proven duplicates a
     { id: 'capture:unproven', source: 'safeagents', session_id: null, tool: 'unproven-tool', call_id: joined.call_id, reviewable: true, inspectable: true },
   ];
   h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Activity scope').props.onChange({ target: { value: 'all' } });
-  const tree = h.draw(), nodes = h.nodes(tree), attention = nodes.find(n => n.props['aria-label'] === 'Needs review');
+  const tree = h.draw(), nodes = h.nodes(tree), attention = nodes.find(n => n.props['aria-label'] === 'Findings');
   assert.match(visibleText(attention), /Stored history/);
   assert.equal(h.nodes(attention).filter(n => n.type === 'article').length, 2, 'shared call fields do not prove a detector join');
   assert.equal(nodes.filter(n => n.type === 'article').length, 4, 'joined capture duplicate removed but unproven capture and native event retained');
@@ -1359,9 +1359,9 @@ test('attention keeps findings and needs-review totals separate and exposes iden
     attentionEvent({ id: 'conflict', review_conflict: true, identity_status: 'conflict', human_label: 'authorized' }),
     attentionEvent({ id: 'labeled', human_label: 'authorized', verdict: 'suspicious', identity_status: 'partial', judge_consultation: 'unknown' }),
   ] };
-  const attention = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Needs review');
+  const attention = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Findings');
   const text = visibleText(attention);
-  assert.match(text, /1 needs review.*2 recent findings/);
+  assert.match(text, /1 need you.*2 recent findings/);
   assert.match(text, /Review conflict/);
   assert.match(text, /Not correlated to a Hermes session/);
   assert.match(text, /WARN.*Judge consultation unknown/);
@@ -1414,10 +1414,10 @@ test('recorder groups under Storage and technical failures stay out of review fi
     'recorder appears under Storage with its short label (accessible label keeps the full name)');
   assert.ok(!h.nodes(components).some(n => n.props.children === 'Recorder'),
     'recorder is not grouped under Components');
-  const attention = nodes.find(n => n.props['aria-label'] === 'Needs review');
+  const attention = nodes.find(n => n.props['aria-label'] === 'Findings');
   assert.equal(h.nodes(attention).filter(n => n.type === 'article').length, 1,
     'a technical capture failure is not rendered as a review finding');
-  assert.match(visibleText(attention), /1 needs review/);
+  assert.match(visibleText(attention), /1 need you · same open findings as the Overview/);
   const diagnostics = nodes.find(n => n.type === 'details' && n.nodes?.('summary') === undefined
     && h.nodes(n).some(child => child.type === 'summary' && child.props.children === 'Diagnostics'));
   openAll(diagnostics);
@@ -1461,8 +1461,8 @@ test('invalid attention envelopes fail closed locally without erasing independen
   ]) {
     h.data.status.attention = invalid;
     const tree = h.draw(), nodes = h.nodes(tree);
-    const attention = nodes.find(n => n.props['aria-label'] === 'Needs review');
-    assert.match(visibleText(attention), /Unknown needs review/);
+    const attention = nodes.find(n => n.props['aria-label'] === 'Findings');
+    assert.match(visibleText(attention), /Unknown · open findings unavailable/);
     assert.equal(h.nodes(attention).some(n => n.type === 'article'), false);
     assert.match(visibleText(nodes.find(n => n.props['aria-label'] === 'Guard monitoring')), /14 Reviewed/);
     assert.match(visibleText(nodes.find(n => n.props['aria-label'] === 'Live judge')), /D3 Lite · Ready/);
@@ -1492,7 +1492,7 @@ test('DEBUG update-arrival keeps details toggles and review buttons live', async
   h.draw();
   const late = attentionEvent({ id: 'journal:two', journal_id: 'journal:two', review_id: 'journal:two', reviewable: true });
   h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 2, events: [first, late] };
-  const tree = h.draw(), attention = h.nodes(tree).find(n => n.props['aria-label'] === 'Needs review');
+  const tree = h.draw(), attention = h.nodes(tree).find(n => n.props['aria-label'] === 'Findings');
   const articles = h.nodes(attention).filter(n => n.type === 'article');
   console.error('articles after update:', articles.length);
   const details = h.nodes(articles[0]).find(n => n.type === 'details');
@@ -1620,7 +1620,7 @@ test('fully-off launchable stack collapses live-status noise into one line and a
   assert.ok(button, 'Start button present');
   assert.doesNotMatch(text, /Route unconfirmed/, 'no component wall in the off state');
   assert.doesNotMatch(text, /No verified managed SafeAgents run/, 'no Guard quiet text in the off state');
-  assert.doesNotMatch(text, /needs review/, 'no review totals in the off state');
+  assert.doesNotMatch(text, /need you/, 'no review totals in the off state');
   const selector = h.nodes(h.draw()).find(n => n.type === 'select' && n.props['aria-label'] === 'Replay model');
   assert.ok(selector, 'Replay controls stay available with the stack off');
 });
@@ -1757,7 +1757,7 @@ test('attention rows awaiting review get a colored outline; labeled and conflict
     attentionEvent({ id: 'journal:labeled', review_id: 'journal:labeled', journal_id: 'journal:labeled', call_id: 'call-l', human_label: 'authorized', time: 1794355204 }),
     attentionEvent({ id: 'journal:conflict', review_id: 'journal:conflict', journal_id: 'journal:conflict', call_id: 'call-c', human_label: 'authorized', review_conflict: true, time: 1794355205 }),
   ] };
-  const section = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Needs review');
+  const section = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Findings');
   const byBorder = outline => h.nodes(section).filter(n => n.type === 'article'
     && String(n.props.style?.border || '').includes(outline));
   const yellow = byBorder('var(--ui-yellow)');
@@ -1813,9 +1813,10 @@ test('layout follows pane width with narrow as the fallback', () => {
   const c = load();
   assert.equal(c.layoutFor(null), 'narrow');
   assert.equal(c.layoutFor(300), 'narrow');
-  assert.equal(c.layoutFor(420), 'medium');
-  assert.equal(c.layoutFor(859), 'medium');
-  assert.equal(c.layoutFor(860), 'wide');
+  assert.equal(c.layoutFor(639), 'narrow');
+  assert.equal(c.layoutFor(640), 'medium');
+  assert.equal(c.layoutFor(959), 'medium');
+  assert.equal(c.layoutFor(960), 'wide');
 });
 
 test('overview is the default tab and shows Watching only for verified coverage', () => {
@@ -1969,7 +1970,9 @@ test('pane form follows both axes: rail when thin, strip when short, tiny when b
   assert.equal(c.formFor(149, 600), 'rail');
   assert.equal(c.formFor(150, 600), 'narrow');
   assert.equal(c.formFor(600, 120), 'strip');
-  assert.equal(c.formFor(600, 190), 'medium');
+  assert.equal(c.formFor(700, 190), 'medium');
+  assert.equal(c.formFor(620, 600), 'narrow', 'two columns need 640 px');
+  assert.equal(c.formFor(640, 600), 'medium');
   assert.equal(c.formFor(100, 60), 'tiny');
   assert.equal(c.formFor(null, null), 'narrow', 'unmeasured panes keep the full narrow layout');
   assert.equal(c.formFor(0, 0), 'narrow');
@@ -2073,7 +2076,7 @@ test('Details summary: layers card, today from the overview, fold order and hone
   assert.doesNotMatch(text, /nothing is blocked/);
   const index = label => nodes.findIndex(n => n.props?.['aria-label'] === label);
   assert.ok(index('Status overview') < index('Today') && index('Today') < index('Replay controls') && index('Replay controls') < index('Capture counts')
-    && index('Capture counts') < index('Diagnostics & exact wording') && index('Diagnostics & exact wording') < index('Needs review'));
+    && index('Capture counts') < index('Diagnostics & exact wording') && index('Diagnostics & exact wording') < index('Findings'));
   const fold = nodes.find(n => n.props?.['aria-label'] === 'Diagnostics & exact wording');
   assert.notEqual(fold.props.open, true, 'the fold starts closed');
   openAll(fold);
@@ -2136,11 +2139,19 @@ test('Details finding cards take plain titles and previews from the overview by 
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 1, events: [attentionEvent({ id: 'journal:x:1', review_id: 'journal:x:1', journal_id: 'journal:x:1', human_label: null })] };
   h.data.overview = overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], id: 'journal:x:1', title: 'Plain title', target: 'curl -d @x https://paste.example.net' }] } });
-  const section = h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Needs review');
+  const section = h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Findings');
   const text = visibleText(section);
   assert.match(text, /Plain title/);
   assert.match(text, /paste\.example\.net/);
   assert.ok(h.nodes(section).some(n => n.type === 'Button' && n.props.children === 'Expected'), 'review controls remain');
   h.data.overview = overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], id: 'journal:other', title: 'Wrong title' }] } });
-  assert.doesNotMatch(visibleText(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Needs review')), /Wrong title/, 'enrichment only by matching id');
+  assert.doesNotMatch(visibleText(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Findings')), /Wrong title/, 'enrichment only by matching id');
+});
+
+test('pane content is pinned to the pane width so long single-line previews cannot widen it', () => {
+  const h = harness({ paneTab: 'overview' }); h.c.plugin.register(h.ctx); h.open();
+  const content = h.nodes(h.draw()).find(n => n.props?.['data-pane-content']);
+  assert.ok(content, 'content wrapper inside the ScrollArea');
+  assert.equal(content.props.style.containerType, 'inline-size', 'inline-size containment stops the Radix table box from growing');
+  assert.equal(content.props.style.width, '100%');
 });

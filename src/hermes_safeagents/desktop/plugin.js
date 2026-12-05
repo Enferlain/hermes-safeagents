@@ -379,9 +379,12 @@ function SecurityPane({ ctx }) {
     children: [
       compact ? null : paneTabs(tab, choose),
       compact ? jsx(SecurityOverview, { ctx, scope, status, layout: form, width: size?.width, openDetails: null }, JSON.stringify(scope))
-      : jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: tab === 'overview'
-        ? jsx(SecurityOverview, { ctx, scope, status, layout: form, width: size?.width, openDetails: () => choose('details') }, JSON.stringify(scope))
-        : jsx(SecurityPanel, { ctx, scope, status }, JSON.stringify(scope)) }),
+      // The SDK ScrollArea's content box grows to its widest unwrapped line (Radix: display table,
+      // min-width 100%); inline-size containment keeps the content at the pane's width instead.
+      : jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: jsx('div', { 'data-pane-content': true, style: { containerType: 'inline-size', width: '100%', minWidth: 0, maxWidth: '100%', overflowX: 'clip' },
+        children: tab === 'overview'
+          ? jsx(SecurityOverview, { ctx, scope, status, layout: form, width: size?.width, openDetails: () => choose('details') }, JSON.stringify(scope))
+          : jsx(SecurityPanel, { ctx, scope, status }, JSON.stringify(scope)) }) }),
     ],
   }) : null;
 }
@@ -407,7 +410,8 @@ function formFor(width, height) {
   return thin && short ? 'tiny' : thin ? 'rail' : short ? 'strip' : layoutFor(width);
 }
 function layoutFor(width) {
-  return !Number.isFinite(width) || width < 420 ? 'narrow' : width < 860 ? 'medium' : 'wide';
+  // Two columns need ~300 px each for a finding card's buttons; the wide band needs ~960.
+  return !Number.isFinite(width) || width < 640 ? 'narrow' : width < 960 ? 'medium' : 'wide';
 }
 function paneTabs(tab, choose) {
   const item = (value, text) => jsx('button', { type: 'button', role: 'tab', 'aria-selected': tab === value, 'aria-label': `${text} tab`,
@@ -820,9 +824,9 @@ function SecurityPanel({ ctx, scope, status }) {
       jsx('div', { style: { ...muted, fontSize: 11 }, children: followUpRows.length ? `${attention.follow_up_count} follow-up${attention.follow_up_count === 1 ? '' : 's'} · Stored history${attention.follow_up_count > followUpRows.length ? ` · ${followUpRows.length} shown` : ''}` : 'Follow-ups unavailable' }),
       ...followUpRows.map(renderRow),
     ] }) : null,
-    stackOff ? null : jsxs('div', { 'aria-label': 'Needs review', style: block, children: [
-      jsx('h3', { style: heading, children: 'Needs review' }),
-      jsx('div', { style: { ...stateValue, marginBottom: 4 }, children: `${attention?.healthy === true && status.data?.subsystems?.review?.healthy !== false && Number.isInteger(attention.needs_review) && attention.needs_review >= 0 ? attention.needs_review : 'Unknown'} needs review` }),
+    stackOff ? null : jsxs('div', { 'aria-label': 'Findings', style: block, children: [
+      jsx('h3', { style: heading, children: 'Findings' }),
+      jsx('div', { style: { ...stateValue, marginBottom: 4 }, children: `${attention?.healthy === true && status.data?.subsystems?.review?.healthy !== false && Number.isInteger(attention.needs_review) && attention.needs_review >= 0 ? attention.needs_review + ' need you · same open findings as the Overview' : 'Unknown · open findings unavailable'}` }),
       jsx('div', { style: { ...muted, fontSize: 11 }, children: `${attention?.scope === 'current_managed_run' ? 'Current managed run' : attention?.scope === 'stored_history' ? 'Stored history' : 'Scope unknown'} · Unassociated with Hermes sessions · not current-session findings` }),
       !attention ? jsx('div', { style: muted, children: 'Attention unavailable · no known review total.' }) : !attentionRows.length ? jsx('div', { style: muted, children: attention.healthy === true ? 'No recent attention events in this scope.' : 'Attention records unavailable.' }) : null,
       attention ? jsx('div', { style: { ...muted, fontSize: 11 }, children: `${attentionRows.length} recent findings shown · post-hoc annotations only` }) : null,
@@ -1041,13 +1045,16 @@ function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
     const counted = shownLayers.filter(layer => layer.id !== 'enforcement');
     const healthy = counted.filter(layer => layer.state === 'ok').length;
     body = [
-      jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 28, paddingBottom: 12, borderBottom: `1px solid ${hairline}` }, children: [
-        jsxs('div', { style: { flexShrink: 0 }, children: [header, counted.length ? jsx('div', { style: { fontSize: 11, color: TONE.muted, marginTop: 2 }, children: `${healthy} of ${counted.length} layers healthy` }) : null] }),
+      jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 28, rowGap: 10, paddingBottom: 12, borderBottom: `1px solid ${hairline}` }, children: [
+        jsxs('div', { style: { flexShrink: 0 }, title: counted.length ? `${healthy} of ${counted.length} layers healthy` : undefined, children: [
+          statusHeader(coverage, stale ? 'Overview is stale or its clock is off; the backend has not answered for over a minute.' : data.reason, null),
+          layerChips(shownLayers)] }),
         jsx('div', { style: { flexShrink: 0 }, children: numbers }), jsx('div', { style: { flex: 1, minWidth: 120 }, children: strip }),
       ] }),
-      jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 20 }, children: [
+      // Two even columns: protection moved into the band, so neither side leaves empty space.
+      jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 20, alignItems: 'stretch' }, children: [
         jsx('div', { style: { ...gap, minWidth: 0 }, children: jsx(NeedsCarousel, { needs: data.needs_you, ui: { expanded, setExpanded, label, follow, canLabel, canFollow, errors, now, openDetails } }) }),
-        jsxs('div', { style: gap, children: [sessionsToday(data.sessions_today, now), protection] }),
+        jsx('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 }, children: sessionsToday(data.sessions_today, now, true) || protection }),
       ] }),
       liveTable(data.activity, now),
     ];
@@ -1167,7 +1174,7 @@ function findingRow(item, ui) {
 function findingCard(item, ui) {
   const disabled = !ui.canLabel(item);
   const button = (value, text) => jsx('button', { type: 'button', key: value, disabled, 'aria-label': `Label ${item.title} as ${text.toLowerCase()}`, title: disabled ? 'Unavailable until the review records confirm this finding is still open' : undefined, onClick: () => ui.label(item, value),
-    style: { flex: 1, height: 28, borderRadius: 5, font: 'inherit', fontSize: 11.5, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.55 : 1,
+    style: { flex: '1 1 84px', minWidth: 0, height: 28, borderRadius: 5, font: 'inherit', fontSize: 11.5, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.55 : 1, whiteSpace: 'nowrap',
       color: 'var(--ui-text-primary)', background: 'var(--ui-bg-card, transparent)', border: '1px solid var(--ui-stroke-secondary)',
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }, children: [
       jsx(Codicon, { name: value === 'authorized' ? 'check' : 'close', size: 12, 'aria-hidden': true, style: { color: value === 'authorized' ? TONE.ok : TONE.bad } }), text] });
@@ -1181,7 +1188,7 @@ function findingCard(item, ui) {
     targetBox(item.target),
     item.explanation ? jsx('div', { style: { fontSize: 11.5 }, children: item.explanation }) : null,
     jsx('div', { style: { fontSize: 10, color: TONE.off, marginTop: 'auto' }, children: 'Label it afterwards · labels change nothing that already ran' }),
-    jsxs('div', { style: { display: 'flex', gap: 6 }, children: [
+    jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 }, children: [
       button('authorized', 'Expected'), button('unwanted', 'Unwanted'),
       jsx('button', { type: 'button', disabled: followDisabled, 'aria-pressed': item.follow_up === true, 'aria-label': `${item.follow_up ? 'Close follow-up' : 'Follow up later'}: ${item.title}`, title: item.follow_up ? 'Close follow-up' : 'Follow up later', onClick: () => ui.follow(item),
         style: { width: 32, height: 28, borderRadius: 5, cursor: followDisabled ? 'default' : 'pointer', opacity: followDisabled ? 0.55 : 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -1242,11 +1249,19 @@ function liveTable(activity, now) {
     ] });
   })] });
 }
-function sessionsToday(sessions, now) {
+// Wide band: each layer as a small chip (dot + name + state); details in the tooltip.
+function layerChips(layers) {
+  return layers.length ? jsx('div', { 'aria-label': 'Protection layers', style: { display: 'flex', flexWrap: 'wrap', gap: '4px 10px', marginTop: 6, fontSize: 11, maxWidth: 360 }, children: layers.map(layer =>
+    jsxs('span', { key: layer.id, tabIndex: 0, role: 'img', 'aria-label': `${layer.label}: ${LAYER_WORD[layer.state]}${layer.detail ? `. ${layer.detail}` : ''}`, title: layer.detail || undefined,
+      style: { display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap', color: TONE.muted }, children: [
+      dot(LAYER_TONE[layer.state], 5), `${layer.label.split(' · ')[0]} ${layer.id === 'enforcement' && layer.state === 'off' ? 'off' : LAYER_WORD[layer.state]}`] })) }) : null;
+}
+function sessionsToday(sessions, now, fill = false) {
   if (!Array.isArray(sessions) || !sessions.length) return null;
-  return jsxs('div', { 'aria-label': 'Sessions today', children: [
+  // fill: stretch the cards to the row's height (beside the findings row in the wide layout).
+  return jsxs('div', { 'aria-label': 'Sessions today', style: fill ? { flex: '1 1 auto', display: 'flex', flexDirection: 'column' } : undefined, children: [
     jsxs('div', { style: caption, children: [dot('muted'), 'Sessions today'] }),
-    jsx('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }, children: sessions.map(entry => {
+    jsx('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, ...(fill ? { flex: '1 1 auto', gridAutoRows: '1fr' } : {}) }, children: sessions.map(entry => {
       const hot = Number.isInteger(entry.findings) && entry.findings > 0;
       return jsxs('div', { key: entry.session_id, style: { ...(hot ? warnSurface : { border: `1px solid ${hairline}`, borderRadius: 8 }), padding: '8px 10px', minWidth: 0 }, children: [
         jsx('div', { title: entry.title || entry.session_id, style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: entry.title || 'Untitled session' }),
