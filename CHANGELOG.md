@@ -6,6 +6,14 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Overview context (OpenSpec `overview-context`; hermes-safeagents-5k9):
+  - redacted previews of what each call and finding targeted;
+  - turn titles from the request that started each turn;
+  - findings pinned to their call when tool, time and preview agree uniquely;
+  - today's sessions with titles.
+
+  Everything is read-only, from Hermes's `state.db` and the journal. `/events` stays argument-free, and `HERMES_SAFEAGENTS_PREVIEWS=0` turns it all off.
+
 - Pane compact forms (OpenSpec `pane-compact-forms`; hermes-safeagents-5k9): an icon rail when the pane is thin, a one-row strip when it is short (for example docked under LLM Usage), and a tiny form when both apply.
   - Words move into tooltips.
   - Findings open in a popover with the same guarded labels.

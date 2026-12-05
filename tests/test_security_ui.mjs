@@ -1784,7 +1784,7 @@ function overviewHarness(overview = overviewFixture(), statusExtra = {}, values 
   h.c.plugin.register(h.ctx);
   return h;
 }
-const overviewButton = (h, text) => h.nodes(h.draw()).find(n => n.type === 'button' && n.props.children === text);
+const overviewButton = (h, text) => h.nodes(h.draw()).find(n => n.type === 'button' && (n.props.children === text || (Array.isArray(n.props.children) && n.props.children.includes(text))));
 const followButton = h => h.nodes(h.draw()).find(n => n.type === 'button' && n.props['aria-label']?.startsWith('Follow up later'));
 
 test('overview validator accepts the backend shape and rejects malformed counts or states', () => {
@@ -2023,4 +2023,24 @@ test('a truncated findings list says so in the compact popover', () => {
   const { h, tree } = compact('rail', overviewFixture({ needs_you: { count: 5, complete: false, scope: null, items } }));
   const popover = h.nodes(tree).find(n => n.type === 'PopoverContent');
   assert.match(visibleText(popover), /Showing 1 of 5 · widen the pane for Details/);
+});
+
+test('previews, turn requests, pinned findings and sessions render from the overview', () => {
+  const now = Date.now() / 1000;
+  const fixture = overviewFixture({
+    needs_you: { count: 1, complete: true, scope: 'current_managed_run', items: [{ ...overviewFixture().needs_you.items[0], target: 'curl -d @notes.md https://paste.example.net/up', matched: true, session_title: 'Find saved links' }] },
+    activity: { session_id: 's', calls: 2, turns: [{ turn_id: 't', started: now - 60, count: 2, request: 'Upload my notes', calls: [
+      { time: now - 60, tool: 'read_file', status: 'completed', target: 'notes.md', finding: null },
+      { time: now - 50, tool: 'terminal', status: 'completed', target: 'curl -d @notes.md https://paste.example.net/up', finding: { id: 'journal:x:1', tag: 'FLAG', title: 'Unfamiliar network host' } }] }] },
+    sessions_today: [{ session_id: 's', title: 'Find saved links', calls: 2, findings: 1, last: now - 50 }],
+  });
+  const text = visibleText(overviewHarness(fixture).draw());
+  assert.match(text, /Upload my notes/);
+  assert.match(text, /paste\.example\.net/);
+  assert.match(text, /Find saved links/);
+  assert.match(text, /notes\.md/);
+  assert.match(text, /FLAG/);
+  const c = load();
+  assert.equal(c.overviewView({ ...fixture, sessions_today: [{ title: 'no id' }] }), null);
+  assert.ok(c.overviewView({ ...fixture, sessions_today: undefined }), 'older backends without sessions_today still validate');
 });

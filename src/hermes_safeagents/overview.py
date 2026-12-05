@@ -16,6 +16,11 @@ from pathlib import Path
 CATALOGUE_PATH = Path(__file__).with_name('finding_titles.json')
 NEEDS_YOU_LIMIT = 20
 TURN_LIMIT = 12
+SESSIONS_LIMIT = 6
+# A proxy journal record precedes Hermes's dispatch of the same call: the model output streams through
+# the proxy, then Hermes calls pre_tool_call. Matches need this window, the same tool, equal previews
+# when both are known, and uniqueness in both directions.
+MATCH_BEFORE_S, MATCH_AFTER_S = 2, 15
 EVIDENCE_FRESH_S = 3600
 FUTURE_SKEW_S = 60
 
@@ -150,10 +155,43 @@ def _calls(events, now):
         if event.get('source') != 'hermes' or not isinstance(stamp, (int, float)) or stamp > now + FUTURE_SKEW_S:
             continue
         key = (event.get('session_id'), event.get('turn_id'), event.get('tool_call_id') or event.get('id'))
+        first = min(stamp, calls[key]['first']) if key in calls else stamp
         if key not in calls or stamp >= calls[key]['time']:
             calls[key] = {'time': stamp, 'tool': event.get('tool'), 'status': event.get('status'),
-                          'session_id': event.get('session_id'), 'turn_id': event.get('turn_id')}
+                          'session_id': event.get('session_id'), 'turn_id': event.get('turn_id'),
+                          'tool_call_id': event.get('tool_call_id')}
+        calls[key]['first'] = first
     return calls
+
+
+def _findings(events, now):
+    return [e for e in events if e.get('source') == 'safeagents' and e.get('origin') != 'verification'
+            and isinstance(e.get('time'), (int, float)) and e['time'] <= now + FUTURE_SKEW_S]
+
+
+def match_findings(calls, findings, previews):
+    """{finding id: call key} for findings that pin to exactly one Hermes call and vice versa.
+
+    Same tool, the call dispatched within the window after the journal record, and BOTH previews known
+    and equal (tool and time alone could pin a proxy-only finding on an innocent call). Anything
+    ambiguous stays unmatched (unassociated), never guessed."""
+    candidates = {}
+    for finding in findings:
+        if finding.get('verdict') not in TAGS or not finding.get('tool'):
+            continue
+        target = finding.get('target')
+        if not target:
+            continue
+        keys = [key for key, call in calls.items()
+                if call['tool'] == finding['tool']
+                and finding['time'] - MATCH_BEFORE_S <= call['first'] <= finding['time'] + MATCH_AFTER_S
+                and previews.get(call.get('tool_call_id')) == target]
+        if len(keys) == 1:
+            candidates[finding['id']] = keys[0]
+    taken = {}
+    for fid, key in candidates.items():
+        taken.setdefault(key, []).append(fid)
+    return {fid: key for fid, key in candidates.items() if len(taken[key]) == 1}
 
 
 def today(events, now, sources):
@@ -163,8 +201,7 @@ def today(events, now, sources):
     # Naive local wall clock: correct across DST changes (a fixed-offset replace would be off by 1 h).
     midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     calls = list(_calls(events, now).values())
-    findings = [e for e in events if e.get('source') == 'safeagents' and e.get('origin') != 'verification'
-                and isinstance(e.get('time'), (int, float)) and e['time'] <= now + FUTURE_SKEW_S]
+    findings = _findings(events, now)
     hourly, finding_hours = [0] * 24, [False] * 24
     for call in calls:
         hours_ago = max(0, int((now - call['time']) // 3600))  # allowed clock skew counts as now
@@ -187,7 +224,7 @@ def today(events, now, sources):
     }
 
 
-def needs_you(attention, catalogue):
+def needs_you(attention, catalogue, matched=None, targets=None):
     """Open findings (unlabelled or conflicting, as service._attention counts them). The count is None
     when review records are unhealthy; ``complete`` says whether ``items`` is the full list."""
     attention = attention or {}
@@ -200,7 +237,11 @@ def needs_you(attention, catalogue):
                       'tag': TAGS.get(event.get('verdict'), 'FINDING'), 'tool': event.get('tool'),
                       'time': event.get('time'), 'explanation': explanation(event),
                       'session_id': event.get('session_id'), 'follow_up': event.get('follow_up') is True,
-                      'conflict': event.get('review_conflict') is True})
+                      'conflict': event.get('review_conflict') is True,
+                      'target': (targets or {}).get(event.get('id'))})
+        call = (matched or {}).get(event.get('id'))
+        if call:  # pinned to one Hermes call: say where it happened
+            items[-1].update(session_id=call['session_id'], session_title=call.get('session_title'), matched=True)
         if len(items) >= NEEDS_YOU_LIMIT:
             break
     count = attention.get('needs_review') if healthy else None
@@ -208,35 +249,74 @@ def needs_you(attention, catalogue):
             'scope': attention.get('scope'), 'items': items}
 
 
-def activity(events, session_id, now):
-    """This session's tool calls grouped by turn, newest turn first."""
+def activity(events, session_id, now, context=None, marks=None):
+    """This session's tool calls grouped by turn, newest turn first; previews, the request that started
+    each turn and pinned findings come from ``context`` and ``marks`` when available."""
     if not session_id:
         return {'session_id': None, 'calls': 0, 'turns': []}
+    context, marks = context or {}, marks or {}
+    previews, requests = context.get('previews') or {}, context.get('requests') or []
     turns = {}
-    for call in _calls(events, now).values():
+    for key, call in _calls(events, now).items():
         if call['session_id'] != session_id:
             continue
         turn = turns.setdefault(call['turn_id'] or 'unknown', {'turn_id': call['turn_id'], 'calls': []})
-        turn['calls'].append({'time': call['time'], 'tool': call['tool'], 'status': call['status']})
+        turn['calls'].append({'time': call['time'], 'tool': call['tool'], 'status': call['status'],
+                              'target': previews.get(call.get('tool_call_id')), 'finding': marks.get(key)})
     ordered = []
     for turn in turns.values():
         turn['calls'].sort(key=lambda c: c['time'])
         turn['started'] = turn['calls'][0]['time']
         turn['count'] = len(turn['calls'])
+        # The latest typed request at or before the turn's first call (1 s clock slack).
+        turn['request'] = next((text for stamp, text in reversed(requests) if stamp <= turn['started'] + 1), None)
         ordered.append(turn)
     ordered.sort(key=lambda t: t['started'], reverse=True)
     return {'session_id': session_id, 'calls': sum(t['count'] for t in ordered), 'turns': ordered[:TURN_LIMIT]}
 
 
-def build(status, events, session_id=None, now=None, catalogue=None, evidence=None, sources=None):
+def sessions_today(calls, matched, titles, now, findings_by_id):
+    """Sessions with Hermes tool calls since local midnight, most recent first, with pinned findings."""
+    midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    sessions = {}
+    for call in calls.values():
+        if call['time'] < midnight or not call['session_id']:
+            continue
+        entry = sessions.setdefault(call['session_id'], {'session_id': call['session_id'], 'title': titles.get(call['session_id']),
+                                                        'calls': 0, 'findings': 0, 'last': call['time']})
+        entry['calls'] += 1
+        entry['last'] = max(entry['last'], call['time'])
+    for fid, key in matched.items():
+        call, finding = calls[key], findings_by_id.get(fid)
+        if call['session_id'] in sessions and finding and (finding.get('human_label') is None or finding.get('review_conflict')):
+            sessions[call['session_id']]['findings'] += 1
+    ordered = sorted(sessions.values(), key=lambda s: s['last'], reverse=True)
+    return ordered[:SESSIONS_LIMIT]
+
+
+def build(status, events, session_id=None, now=None, catalogue=None, evidence=None, sources=None, context=None):
     now = time.time() if now is None else now
     catalogue = catalogue if catalogue is not None else load_catalogue()
     state, reason = coverage(status)
+    sources, context = sources or {}, context or {}
+    native = events is not None and sources.get('native', True)
+    calls = _calls(events, now) if native else {}
+    targets = context.get('targets') or {}
+    findings = [dict(f, target=targets[f['id']]) if f.get('id') in targets else f
+                for f in (_findings(events, now) if events is not None else [])]
+    matched = match_findings(calls, findings, context.get('previews') or {}) if calls else {}
+    titles = context.get('titles') or {}
+    by_id = {f['id']: f for f in findings}
+    # Calls carry their session title so a pinned finding can say where it happened.
+    pinned = {fid: dict(calls[key], session_title=titles.get(calls[key]['session_id'])) for fid, key in matched.items()}
+    marks = {key: {'id': fid, 'tag': TAGS[by_id[fid]['verdict']], 'title': finding_title(by_id[fid], catalogue)}
+             for fid, key in matched.items()}
     # events None = records unavailable: counts are unknown, not zero.
     return {'observed_at': now, 'state': state, 'reason': reason,
             'layers': layers(status, evidence),
-            'today': today(events, now, sources or {}) if events is not None else None,
-            'needs_you': needs_you(status.get('attention'), catalogue),
+            'today': today(events, now, sources) if events is not None else None,
+            'needs_you': needs_you(status.get('attention'), catalogue, pinned, targets),
             # Activity is unknown (None) when events or the native record file are unavailable.
-            'activity': activity(events, session_id, now)
-            if events is not None and (sources or {}).get('native', True) else None}
+            'activity': activity(events, session_id, now, context, marks) if native else None,
+            'sessions_today': sessions_today(calls, matched, titles, now, by_id) if native else None,
+            'context': 'on' if context.get('enabled') else 'off'}

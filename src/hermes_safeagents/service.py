@@ -17,6 +17,7 @@ import uuid
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
+from datetime import datetime
 from urllib.parse import urlsplit
 
 import httpx
@@ -32,6 +33,13 @@ except ImportError:
 
 
 _SIBLING_LOCK = threading.Lock()
+
+
+def journal_id(path_hash, index, row):
+    """Content-bound journal finding id: any change to the record changes the id."""
+    content_hash = hashlib.sha256(json.dumps(row, sort_keys=True, separators=(',', ':'),
+                                             ensure_ascii=False).encode('utf-8')).hexdigest()
+    return f'journal:{path_hash}:{index}:{content_hash}'
 
 
 def _sibling(name):
@@ -633,6 +641,32 @@ class SecurityService:
                                 'detail': 'Available.' if healthy else 'Capture records unavailable or invalid.'}] + health,
                 'subsystems': subsystems, 'counts': counts, 'pending': []}
 
+    def _journal_targets(self, reader):
+        """{journal finding id: redacted preview of its arguments}, for /overview only: /events and the CLI
+        report stay metadata-only. Cached per journal file state; any read problem yields no previews."""
+        try:
+            state = tuple((p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else None
+                          for p in (self.repo_root / 'trial' / n for n in ('journal.jsonl', 'local-journal.jsonl')))
+        except OSError:
+            return {}
+        cached = getattr(self, '_journal_target_cache', None)
+        if cached and cached[0] == state:
+            return cached[1]
+        targets = {}
+        try:
+            for name in ('journal.jsonl', 'local-journal.jsonl'):
+                path = self.repo_root / 'trial' / name
+                path_hash = hashlib.sha256(str(path).encode()).hexdigest()[:12]
+                for row in self._read(name, journal=True):
+                    if type(row.get('id')) is int and row['id'] >= 0:
+                        text = reader.preview(identifier(row.get('tool')), row.get('arguments'))
+                        if text:
+                            targets[journal_id(path_hash, row['id'], row)] = text
+        except (OSError, ValueError, UnicodeError, TypeError):
+            return {}
+        self._journal_target_cache = (state, targets)
+        return targets
+
     def overview(self, session_id=None):
         """Ready-to-draw projection for the redesigned pane (overview.py); read-only."""
         overview, selfguard = _sibling('overview'), _sibling('selfguard')
@@ -642,7 +676,23 @@ class SecurityService:
         sources = {'native': (self.store_path / 'security-events.jsonl').exists(),
                    'journal': any((self.repo_root / 'trial' / name).exists()
                                   for name in ('journal.jsonl', 'local-journal.jsonl'))}
-        return overview.build(status, events, session_id=identifier(session_id),
+        context = {'enabled': False}
+        if os.environ.get('HERMES_SAFEAGENTS_PREVIEWS', '1') != '0' and self.profile_allowed and events is not None:
+            # Previews and titles: read-only, bounded, redacted (context.py). Off with HERMES_SAFEAGENTS_PREVIEWS=0.
+            reader = _sibling('context')
+            midnight = datetime.fromtimestamp(time.time()).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+            # Most recent first, the selected session before all: titles are capped per request.
+            today_ids = [e.get('session_id') for e in sorted(
+                (e for e in events if e.get('source') == 'hermes' and number(e.get('time')) is not None and e['time'] >= midnight),
+                key=lambda e: e['time'], reverse=True)]
+            try:
+                db_path = self.hermes_home / 'state.db'
+                self._safe_path(db_path)
+                context = dict(reader.read(db_path, identifier(session_id), [identifier(session_id)] + today_ids), enabled=True)
+                context['targets'] = self._journal_targets(reader)
+            except (OSError, ValueError):
+                context = {'enabled': False}
+        return overview.build(status, events, session_id=identifier(session_id), context=context,
                               catalogue=overview.load_catalogue(extra=selfguard.TITLES), sources=sources,
                               evidence=overview.evidence_state(self.store_path / 'authorization-evidence.jsonl',
                                                                os.environ.get('HERMES_SAFEAGENTS_EVIDENCE') == '1'))
@@ -834,9 +884,7 @@ class SecurityService:
                     linked = re.search(r'observation_id=([0-9a-f-]{36})(?![0-9a-f-])', judge) if isinstance(judge, str) else None
                     capture = next((r for r in records['calls'] if linked and r['id'] == linked.group(1)), None)
                     # Content-bound IDs never fall back to ambiguous legacy labels.
-                    content_hash = hashlib.sha256(json.dumps(row, sort_keys=True, separators=(',', ':'),
-                                                            ensure_ascii=False).encode('utf-8')).hexdigest()
-                    cid = f'journal:{path_hash}:{index}:{content_hash}'
+                    cid = journal_id(path_hash, index, row)
                     detail = ('Journal detection failure.' if failure else 'Judge not consulted; not model-scored.' if deterministic
                               else 'Proxy journal observation; not proof of tool interception.')
                     verdict = row.get('verdict') if row.get('verdict') in ('passed', 'suspicious', 'flagged', 'blocked') else None

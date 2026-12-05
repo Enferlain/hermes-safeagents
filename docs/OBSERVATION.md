@@ -183,3 +183,13 @@ The rules that keep it honest:
 - **Tiny**, when both apply: the coverage icon and the needs-you badge.
 
 Hover any icon for its words. Click the amber badge to review findings in a popover, with the same guarded labels as the full view.
+
+## Overview context (overview-context)
+
+`/overview` adds short previews of what each call targeted (a command, path or URL), the first line of the request that started each turn, session titles, and today's sessions. They are read only from data already on disk: Hermes's own `state.db` (tool-call arguments by call id, typed user messages, session titles) and the SafeAgents journal (finding arguments). Nothing new is recorded.
+
+Each string is cut, credential-redacted with the shadow scorer's patterns and key rules, and cut again. Previews are at most 120 characters; requests at most 80. Redaction is best effort, so this remains a local view.
+
+`/events`, `/status` and the CLI report stay free of arguments. Set `HERMES_SAFEAGENTS_PREVIEWS=0` to turn all previews off.
+
+A finding is pinned to a call only when the tool matches, Hermes dispatched the call 2 s before to 15 s after the journal record, both previews are known and agree, and the match is unique both ways. Otherwise it stays unassociated.
