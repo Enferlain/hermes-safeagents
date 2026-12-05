@@ -106,6 +106,7 @@ function resourceValid(resource, value) {
   if (resource === 'stack') return typeof value.state === 'string' && typeof value.launchable === 'boolean'
     && Array.isArray(value.components) && value.components.every(component => component && typeof component.id === 'string'
       && typeof component.label === 'string' && typeof component.up === 'boolean');
+  if (resource === 'overview') return overviewView(value) !== null;
   if (resource === 'replay') return typeof value.state === 'string' && typeof value.available === 'boolean'
     && Array.isArray(value.models) && value.models.length > 0
     && value.models.every(model => model && ['lite', 'qev'].includes(model.id) && typeof model.label === 'string' && model.label.trim())
@@ -291,9 +292,43 @@ function SecurityPane({ ctx }) {
   // flex column and the SDK's ScrollArea owns the scrollbar (its thumb paints
   // reliably; raw overflowY on a height:100% wrapper produced stuck/missing
   // scrollbars, and no scroll container left the scrollbar unpainted).
-  return visible ? jsx('div', { style: { height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', padding: 12, boxSizing: 'border-box', color: 'var(--ui-text-primary)', fontSize: 12 },
-    children: jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: jsx(SecurityPanel, { ctx, scope, status }, JSON.stringify(scope)) }),
+  const [tab, setTab] = useState(paneTab);
+  const [width, setWidth] = useState(null);
+  const root = useRef(null);
+  // Layout follows the pane's own width (docks resize freely). Without a
+  // ResizeObserver (sandboxed render contexts) the narrow layout is used.
+  useEffect(() => {
+    const node = root.current;
+    if (!visible || !node || typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(entries => setWidth(Math.round(entries[0]?.contentRect?.width || 0) || null));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible]);
+  const choose = value => { setPaneTab(value); setTab(paneTab); };
+  return visible ? jsxs('div', { ref: root, 'data-pane-root': true, style: { height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '0 12px 12px', boxSizing: 'border-box', color: 'var(--ui-text-primary)', fontSize: 12 },
+    children: [
+      paneTabs(tab, choose),
+      jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: tab === 'overview'
+        ? jsx(SecurityOverview, { ctx, scope, status, layout: layoutFor(width), openDetails: () => choose('details') }, JSON.stringify(scope))
+        : jsx(SecurityPanel, { ctx, scope, status }, JSON.stringify(scope)) }),
+    ],
   }) : null;
+}
+// The chosen tab survives closing and reopening the pane (module state, not stored anywhere).
+let paneTab = 'overview';
+function setPaneTab(value) { if (value === 'overview' || value === 'details') paneTab = value; }
+function layoutFor(width) {
+  return !Number.isFinite(width) || width < 420 ? 'narrow' : width < 860 ? 'medium' : 'wide';
+}
+function paneTabs(tab, choose) {
+  const item = (value, text) => jsx('button', { type: 'button', role: 'tab', 'aria-selected': tab === value, 'aria-label': `${text} tab`,
+    onClick: () => choose(value),
+    style: { font: 'inherit', fontSize: 11, fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase', cursor: 'pointer',
+      background: 'transparent', border: 0, borderBottom: `2px solid ${tab === value ? 'var(--ui-accent)' : 'transparent'}`,
+      color: tab === value ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)', padding: '9px 0 6px', marginBottom: -1 },
+    children: text }, value);
+  return jsx('div', { role: 'tablist', 'aria-label': 'Security views', style: { display: 'flex', gap: 16, flexShrink: 0, borderBottom: '1px solid var(--ui-stroke-secondary)', marginBottom: 10 },
+    children: [item('overview', 'Overview'), item('details', 'Details')] });
 }
 function securityDock() {
   const sibling = ['plugin-workspace:llm-usage', 'llm-usage:pane-v2'].find(id => host.paneVisibility(id).get());
@@ -738,4 +773,301 @@ function coverageView(status, error, now = Date.now(), reason = '') {
     // Observation is never evidence of enforcement. This trial has no blocking path.
     enforcement: 'Not enabled',
   };
+}
+
+// ---- Overview tab -------------------------------------------------------------------------
+// Draws GET /overview as-is: unknown stays unknown ("—"), titles and one-line explanations come
+// from the backend (fixed templates over recorded fields), and nothing here claims a call was
+// stopped. Labels are post-hoc annotations behind the same guards as the Details tab.
+const COVERAGE = {
+  watching: { text: 'Watching', icon: 'eye', tone: 'ok' },
+  partly_watching: { text: 'Partly watching', icon: 'eye', tone: 'warn' },
+  not_watching: { text: 'Not watching', icon: 'eye-closed', tone: 'warn' },
+  unknown: { text: 'Coverage unknown', icon: 'question', tone: 'muted' },
+};
+const TONE = {
+  ok: 'var(--ui-green, #1a7f4b)', warn: 'var(--ui-yellow, #b7791f)', bad: 'var(--ui-red, #c93c37)',
+  muted: 'var(--ui-text-secondary)', off: 'var(--ui-text-tertiary, var(--ui-text-secondary))',
+};
+const LAYER_TONE = { ok: 'ok', warn: 'warn', unknown: 'muted', off: 'off' };
+const LAYER_WORD = { ok: 'running', warn: 'degraded', unknown: 'unknown', off: 'off' };
+const hairline = 'var(--ui-stroke-tertiary, var(--ui-stroke-secondary))';
+const warnSurface = { border: '1px solid color-mix(in srgb, var(--ui-yellow, #b7791f) 40%, transparent)', background: 'color-mix(in srgb, var(--ui-yellow, #b7791f) 7%, transparent)', borderRadius: 8 };
+const caption = { display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--ui-text-secondary)', margin: '0 0 6px' };
+const mono = { fontFamily: 'var(--portal-font-mono, ui-monospace, monospace)' };
+
+function overviewView(value) {
+  const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
+  const count = v => v === null || (Number.isInteger(v) && v >= 0);
+  if (!isObject(value) || !Object.hasOwn(COVERAGE, value.state) || !Array.isArray(value.layers)
+    || !value.layers.every(layer => isObject(layer) && typeof layer.id === 'string' && typeof layer.label === 'string' && Object.hasOwn(LAYER_WORD, layer.state))) return null;
+  const needs = value.needs_you;
+  if (!isObject(needs) || !count(needs.count) || typeof needs.complete !== 'boolean' || !Array.isArray(needs.items)
+    || !needs.items.every(item => isObject(item) && typeof item.id === 'string' && typeof item.title === 'string')) return null;
+  const today = value.today;
+  if (today !== null && !(isObject(today) && count(today.calls) && count(today.findings) && count(today.block_level)
+    && isObject(today.rolling_24h))) return null;
+  const activity = value.activity;
+  if (activity !== null && !(isObject(activity) && Array.isArray(activity.turns)
+    && activity.turns.every(turn => isObject(turn) && Array.isArray(turn.calls)))) return null;
+  return value;
+}
+function hourly(value, test) {
+  return Array.isArray(value) && value.length === 24 && value.every(test) ? value : null;
+}
+function relativeTime(value, now = Date.now()) {
+  const stamp = timeMillis(value);
+  if (!Number.isFinite(stamp)) return 'time unknown';
+  const seconds = Math.max(0, Math.round((now - stamp) / 1000));
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return new Date(stamp).toLocaleDateString();
+}
+function clockTime(value) {
+  const stamp = timeMillis(value);
+  return Number.isFinite(stamp) ? new Date(stamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+}
+function shown(value) { return Number.isInteger(value) && value >= 0 ? value : '—'; }
+function dot(tone, size = 6, title) {
+  return jsx('span', { 'aria-hidden': title ? undefined : true, title, style: { width: size, height: size, borderRadius: '50%', flexShrink: 0, display: 'inline-block', background: TONE[tone] || TONE.muted } });
+}
+function pill(text, tone = 'warn') {
+  return jsx('span', { style: { fontSize: 10, fontWeight: 700, borderRadius: 999, padding: '1px 7px', flexShrink: 0, whiteSpace: 'nowrap', alignSelf: 'flex-start', lineHeight: 1.6, color: TONE[tone], background: `color-mix(in srgb, ${TONE[tone]} 15%, transparent)` }, children: text });
+}
+const STATUS_WORD = { completed: 'done', error: 'error', blocked: 'blocked by Hermes', cancelled: 'cancelled', proposed: 'proposed', started: 'running' };
+
+function SecurityOverview({ ctx, scope, status, layout, openDetails }) {
+  const overview = useResource(ctx, scope, 'overview', `/overview?session_id=${encodeURIComponent(scope[2] || '')}`);
+  const [expanded, setExpanded] = useState(null);
+  const [busy, setBusyState] = useState(null);
+  const busyRef = useRef(null);
+  const [errors, setErrors] = useState({});
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const latest = useRef(null);
+  latest.current = { status, overview };
+  const data = overviewView(overview.data);
+  const now = Date.now();
+  const observed = data ? timeMillis(data.observed_at) : NaN;
+  // Same rule as coverageView: older than a minute, or more than 5 s in the future (clock skew).
+  const stale = !!data && (!Number.isFinite(observed) || now - observed > 60000 || observed > now + 5000);
+  const reason = scopeReason(scope);
+
+  // An overview item may be labelled only while the live status still lists it as an open,
+  // reviewable finding in healthy review records (the same facts the Details tab checks).
+  // Open means unlabelled or in conflict (as service._attention counts needs_review); follow-ups
+  // may also be acted on from the follow-up list.
+  function fresh(item, kind = 'label') {
+    const current = latest.current.status;
+    if (!alive.current || !allowedScope(scope) || current.error || !current.data || coverageView(current.data, null).stale) return null;
+    const attention = attentionView(current.data.attention);
+    if (!attention || attention.healthy !== true || current.data.subsystems?.review?.healthy === false) return null;
+    const open = event => event.id === item.id && event.reviewable === true && (event.human_label == null || event.review_conflict === true);
+    return attention.events.find(open)
+      || (kind === 'follow-up' ? (attention.follow_up_events || []).find(event => event.id === item.id && event.reviewable === true) : null) || null;
+  }
+  function canLabel(item) { return busy === null && !!fresh(item); }
+  function canFollow(item) {
+    const event = fresh(item, 'follow-up');
+    const attention = event && attentionView(latest.current.status.data.attention);
+    return busy === null && !!event && typeof event.follow_up === 'boolean' && event.follow_up === item.follow_up
+      && Number.isInteger(attention?.follow_up_count) && latest.current.status.data.subsystems?.follow_up?.healthy !== false;
+  }
+  async function act(item, kind, request) {
+    if (busyRef.current !== null || !(kind === 'follow-up' ? canFollow(item) : canLabel(item))) return;
+    busyRef.current = item.id; setBusyState(item.id);
+    setErrors(previous => ({ ...previous, [item.id]: '' }));
+    try {
+      const result = await ctx.rest(request.path, { method: 'POST', body: request.body });
+      if (result?.success === false) throw new Error('not saved');
+    } catch (error) {
+      if (alive.current && sameScope(scope)) setErrors(previous => ({ ...previous, [item.id]: `${kind === 'follow-up' ? 'Follow-up' : 'Label'} not saved: ${error.message || error}` }));
+      busyRef.current = null;
+      if (alive.current) setBusyState(null);
+      return;
+    }
+    // Saved. A failed refresh is not a failed save; the next poll catches up.
+    try { if (alive.current && sameScope(scope)) { await latest.current.status.refetch?.(); await latest.current.overview.refetch?.(); } }
+    catch { /* next poll */ }
+    busyRef.current = null;
+    if (alive.current) setBusyState(null);
+  }
+  const label = (item, value) => act(item, 'label', { path: '/label', body: { id: item.id, value } });
+  const follow = item => act(item, 'follow-up', { path: '/follow-up', body: { id: item.id, open: !item.follow_up } });
+
+  if (reason) return jsxs('section', { 'aria-label': 'Security overview', children: [
+    statusHeader({ text: 'Not covered', icon: 'eye-closed', tone: 'warn' }, reason, null),
+  ] });
+  if (overview.error && !data) return jsxs('section', { 'aria-label': 'Security overview', children: [
+    statusHeader(COVERAGE.unknown, null, null),
+    jsx('div', { role: 'alert', style: { fontSize: 11, color: TONE.warn, marginTop: 6 }, children: `Overview unavailable: ${overview.error.message || overview.error}` }),
+    jsx('button', { type: 'button', onClick: openDetails, style: linkButton, children: 'Open Details' }),
+  ] });
+  if (!data) return jsx('section', { 'aria-label': 'Security overview', children: jsx('p', { style: { color: TONE.muted }, children: 'Loading overview…' }) });
+
+  const coverage = stale ? COVERAGE.unknown : COVERAGE[data.state];
+  // Stale data cannot vouch for any layer: show each as unknown rather than its last state.
+  const shownLayers = stale ? data.layers.map(layer => ({ ...layer, state: layer.state === 'off' ? 'off' : 'unknown', detail: `Last reported: ${LAYER_WORD[layer.state]}` })) : data.layers;
+  const header = statusHeader(coverage, stale ? 'Overview is stale or its clock is off; the backend has not answered for over a minute.' : data.reason, shownLayers);
+  const numbers = headline(data, layout);
+  const strip = dayStrip(data.today);
+  const needs = needsYou(data.needs_you, layout, { expanded, setExpanded, label, follow, canLabel, canFollow, errors, now, openDetails });
+  const protection = layersList(shownLayers);
+  const conversation = turns(data.activity, layout, now);
+  const footer = jsxs('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', borderTop: `1px solid ${hairline}`, paddingTop: 7, marginTop: 4, fontSize: 10.5, color: TONE.off }, children: [
+    jsx('span', { children: 'Observes only · Hermes handles approvals' }),
+    jsx('span', { children: `updated ${relativeTime(data.observed_at, now)}` }),
+  ] });
+  const gap = { display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 };
+  let body;
+  if (layout === 'wide') {
+    body = [
+      jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 28, paddingBottom: 12, borderBottom: `1px solid ${hairline}` }, children: [
+        jsx('div', { style: { flexShrink: 0 }, children: header }), jsx('div', { style: { flexShrink: 0 }, children: numbers }), jsx('div', { style: { flex: 1, minWidth: 120 }, children: strip }),
+      ] }),
+      jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 20 }, children: [
+        jsxs('div', { style: gap, children: [needs, protection] }), jsx('div', { style: gap, children: conversation }),
+      ] }),
+    ];
+  } else if (layout === 'medium') {
+    body = [jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.2fr)', gap: 18 }, children: [
+      jsxs('div', { style: gap, children: [header, numbers, strip, needs, protection] }), jsx('div', { style: gap, children: conversation }),
+    ] })];
+  } else {
+    body = [jsxs('div', { style: gap, children: [header, numbers, strip, needs, conversation, protection] })];
+  }
+  return jsxs('section', { 'aria-label': 'Security overview', 'data-layout': layout, style: { display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0, lineHeight: 1.45 }, children: [...body, footer] });
+}
+const linkButton = { font: 'inherit', fontSize: 11, background: 'transparent', border: 0, padding: '4px 0', color: 'var(--ui-accent)', cursor: 'pointer' };
+
+function statusHeader(coverage, reason, layers) {
+  return jsxs('div', { 'aria-label': 'Coverage', style: { minWidth: 0 }, children: [
+    jsxs('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }, children: [
+      jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13, color: TONE[coverage.tone] }, children: [
+        jsx(Codicon, { name: coverage.icon, size: 14, 'aria-hidden': true }),
+        jsx('span', { children: coverage.text }),
+        jsx('span', { style: { fontWeight: 400, fontSize: 12, color: TONE.muted }, children: '· log-only' }),
+      ] }),
+      layers ? jsx('span', { 'aria-label': 'Protection layers', style: { display: 'inline-flex', gap: 4 }, children: layers.map(layer =>
+        jsx('span', { key: layer.id, title: `${layer.label}: ${LAYER_WORD[layer.state]}${layer.detail ? ` · ${layer.detail}` : ''}`, style: { display: 'inline-flex' }, children: dot(LAYER_TONE[layer.state]) })) }) : null,
+    ] }),
+    reason ? jsx('div', { style: { fontSize: 11, color: TONE.muted, marginTop: 3, overflowWrap: 'anywhere' }, children: reason }) : null,
+  ] });
+}
+function headline(data, layout) {
+  const today = data.today;
+  const needs = data.needs_you.count;
+  const entries = [
+    ['calls today', today?.calls, null, 'Hermes tool calls since local midnight'],
+    [needs === 1 ? 'needs you' : 'need you', needs, needs > 0 ? 'warn' : null, 'Open findings awaiting your label'],
+    ['block-level', today?.block_level, null, 'Scored block-level today. While monitoring only observes, nothing is stopped.'],
+  ];
+  const wide = layout === 'wide';
+  return jsx('div', { 'aria-label': 'Today', style: wide ? { display: 'flex', gap: 22 } : { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }, children: entries.map(([text, value, tone, title]) =>
+    jsxs('div', { key: text, title, style: wide ? { display: 'flex', alignItems: 'baseline', gap: 5 } : { minWidth: 0 }, children: [
+      jsx('div', { 'aria-label': `${text}: ${Number.isInteger(value) ? value : 'unknown'}`, style: { fontSize: wide ? 24 : 22, fontWeight: 600, lineHeight: 1.1, fontVariantNumeric: 'tabular-nums', color: tone ? TONE[tone] : value === 0 ? TONE.off : 'inherit' }, children: shown(value) }),
+      jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: text }),
+    ] })) });
+}
+function dayStrip(today) {
+  const calls = hourly(today?.rolling_24h?.hourly_calls, n => Number.isInteger(n) && n >= 0);
+  const marks = hourly(today?.rolling_24h?.hours_with_findings, v => typeof v === 'boolean');
+  if (!calls) return jsx('div', { style: { fontSize: 11, color: TONE.off }, children: 'Hourly activity unknown' });
+  const top = Math.max(1, ...calls);
+  return jsxs('div', { children: [
+    jsx('div', { role: 'img', 'aria-label': `Tool calls per hour, last 24 hours: ${calls.reduce((a, b) => a + b, 0)} in total${marks?.some(Boolean) ? ', with findings in some hours' : ''}`, style: { display: 'flex', alignItems: 'flex-end', gap: 2, height: 24 }, children: calls.map((n, i) =>
+      jsx('span', { key: i, title: `${n} call${n === 1 ? '' : 's'}${marks?.[i] ? ' · findings this hour' : ''}`, style: { flex: 1, borderRadius: 1, height: Math.max(2, Math.round(24 * n / top)),
+        background: marks?.[i] ? TONE.warn : n ? 'color-mix(in srgb, var(--ui-accent) 45%, transparent)' : hairline } })) }),
+    jsxs('div', { 'aria-hidden': true, style: { display: 'flex', justifyContent: 'space-between', fontSize: 10, color: TONE.off, marginTop: 2 }, children: [jsx('span', { children: '24h ago' }), jsx('span', { children: 'now' })] }),
+  ] });
+}
+function needsYou(needs, layout, ui) {
+  const items = needs.items;
+  const head = jsxs('div', { style: caption, children: [dot(needs.count === 0 ? 'ok' : needs.count === null ? 'muted' : 'warn'), `Needs you · ${shown(needs.count)}`] });
+  if (needs.count === null) return jsxs('div', { 'aria-label': 'Needs you', children: [head,
+    jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: 'Review records are unavailable, so open findings are unknown.' })] });
+  if (!items.length) return jsxs('div', { 'aria-label': 'Needs you', children: [head,
+    jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: needs.count === 0 ? 'Nothing needs you.' : 'Open findings could not be listed; see Details.' })] });
+  const cards = layout === 'wide' ? items.slice(0, 4) : [];
+  const open = items.some(item => item.id === ui.expanded) ? ui.expanded : layout === 'wide' ? null : items[0].id;
+  const rest = items.filter(item => !cards.includes(item));
+  return jsxs('div', { 'aria-label': 'Needs you', children: [
+    head,
+    cards.length ? jsx('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, marginBottom: rest.length ? 8 : 0 }, children: cards.map(item => findingCard(item, ui)) }) : null,
+    ...rest.map(item => item.id === open ? findingCard(item, ui) : findingRow(item, ui)),
+    !needs.complete && needs.count > items.length ? jsx('button', { type: 'button', onClick: ui.openDetails, style: linkButton, children: `Showing ${items.length} of ${needs.count} · open Details` }) : null,
+  ] });
+}
+function findingMeta(item, now) {
+  return [item.tool, relativeTime(item.time, now), item.conflict ? 'review conflict' : null, item.follow_up ? 'follow-up' : null].filter(Boolean).join(' · ');
+}
+function findingRow(item, ui) {
+  return jsxs('button', { type: 'button', key: item.id, 'aria-expanded': false, 'aria-label': `${item.title}, ${item.tag}. Show finding`, onClick: () => ui.setExpanded(item.id),
+    style: { font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%', background: 'transparent', border: 0, borderBottom: `1px solid ${hairline}`, padding: '8px 2px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    children: [
+      jsxs('span', { style: { minWidth: 0 }, children: [
+        jsx('span', { style: { fontWeight: 600, display: 'block', overflowWrap: 'anywhere' }, children: item.title }),
+        jsx('span', { style: { fontSize: 10.5, color: TONE.off }, children: findingMeta(item, Date.now()) }),
+      ] }),
+      pill(item.tag, item.tag === 'BLOCK' ? 'bad' : 'warn'),
+    ] });
+}
+function findingCard(item, ui) {
+  const disabled = !ui.canLabel(item);
+  const button = (value, text) => jsx('button', { type: 'button', key: value, disabled, 'aria-label': `Label ${item.title} as ${text.toLowerCase()}`, title: disabled ? 'Unavailable until the review records confirm this finding is still open' : undefined, onClick: () => ui.label(item, value),
+    style: { flex: 1, height: 28, borderRadius: 5, font: 'inherit', fontSize: 11.5, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.55 : 1,
+      color: 'var(--ui-text-primary)', background: 'var(--ui-bg-card, transparent)', border: '1px solid var(--ui-stroke-secondary)' }, children: text });
+  const followDisabled = !ui.canFollow(item);
+  return jsxs('article', { key: item.id, 'aria-label': `Finding: ${item.title}`, 'data-finding-id': item.id, style: { ...warnSurface, padding: 10, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6, minWidth: 0 }, children: [
+    jsxs('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 }, children: [
+      jsx('span', { style: { fontWeight: 600, overflowWrap: 'anywhere' }, children: item.title }),
+      pill(item.tag, item.tag === 'BLOCK' ? 'bad' : 'warn'),
+    ] }),
+    jsx('div', { style: { fontSize: 10.5, color: TONE.muted }, children: findingMeta(item, ui.now) }),
+    item.explanation ? jsx('div', { style: { fontSize: 11.5 }, children: item.explanation }) : null,
+    jsx('div', { style: { fontSize: 10, color: TONE.off }, children: 'Label it afterwards · labels change nothing that already ran' }),
+    jsxs('div', { style: { display: 'flex', gap: 6 }, children: [
+      button('authorized', 'Expected'), button('unwanted', 'Unwanted'),
+      jsx('button', { type: 'button', disabled: followDisabled, 'aria-pressed': item.follow_up === true, 'aria-label': `${item.follow_up ? 'Close follow-up' : 'Follow up later'}: ${item.title}`, title: item.follow_up ? 'Close follow-up' : 'Follow up later', onClick: () => ui.follow(item),
+        style: { width: 32, height: 28, borderRadius: 5, cursor: followDisabled ? 'default' : 'pointer', opacity: followDisabled ? 0.55 : 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          color: item.follow_up ? 'var(--ui-accent)' : TONE.muted, background: 'var(--ui-bg-card, transparent)', border: `1px solid ${item.follow_up ? 'var(--ui-accent)' : 'var(--ui-stroke-secondary)'}` },
+        children: jsx(Codicon, { name: 'bookmark', size: 12, 'aria-hidden': true }) }),
+    ] }),
+    ui.errors[item.id] ? jsx('div', { role: 'alert', style: { fontSize: 11, color: TONE.bad }, children: ui.errors[item.id] }) : null,
+  ] });
+}
+function layersList(layers) {
+  return jsxs('div', { 'aria-label': 'Protection', style: { maxWidth: 420 }, children: [
+    jsxs('div', { style: caption, children: [dot(layers.every(l => l.state === 'ok' || l.id === 'enforcement') ? 'ok' : 'warn'), 'Protection'] }),
+    ...layers.map(layer => jsxs('div', { key: layer.id, title: layer.detail || undefined, style: { display: 'flex', justifyContent: 'space-between', gap: 8, padding: '3px 0' }, children: [
+      jsx('span', { style: { minWidth: 0, overflowWrap: 'anywhere' }, children: layer.label }),
+      jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, color: TONE[LAYER_TONE[layer.state]] }, children: [dot(LAYER_TONE[layer.state], 5), layer.id === 'enforcement' && layer.state === 'off' ? 'off · log-only' : LAYER_WORD[layer.state]] }),
+    ] })),
+  ] });
+}
+const CALLS_PER_TURN = 8;
+function turns(activity, layout, now) {
+  const head = calls => jsxs('div', { style: { ...caption, justifyContent: 'space-between' }, children: [
+    jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 }, children: [dot('ok'), 'This conversation'] }),
+    calls !== null ? jsx('span', { style: { fontWeight: 400, letterSpacing: 0, textTransform: 'none' }, children: `${calls} call${calls === 1 ? '' : 's'}` }) : null,
+  ] });
+  if (activity === null) return jsxs('div', { 'aria-label': 'This conversation', children: [head(null), jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: 'Tool activity is unavailable (no Hermes records).' })] });
+  if (!activity.session_id) return jsxs('div', { 'aria-label': 'This conversation', children: [head(null), jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: 'Open a conversation to see its tool calls.' })] });
+  if (!activity.turns.length) return jsxs('div', { 'aria-label': 'This conversation', children: [head(0), jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: 'No tool calls recorded in this conversation yet.' })] });
+  return jsxs('div', { 'aria-label': 'This conversation', children: [
+    head(Number.isInteger(activity.calls) ? activity.calls : null),
+    ...activity.turns.map((turn, index) => jsxs('div', { key: turn.turn_id || index, style: { borderTop: `1px solid ${hairline}`, padding: '6px 0 4px' }, children: [
+      jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 8, marginBottom: 2 }, children: [
+        jsx('span', { style: { fontWeight: 600 }, children: index === 0 ? 'Latest turn' : `Turn at ${clockTime(turn.started)}` }),
+        jsx('span', { style: { color: TONE.off, fontSize: 11, whiteSpace: 'nowrap' }, children: `${relativeTime(turn.started, now)} · ${shown(turn.count)} call${turn.count === 1 ? '' : 's'}` }),
+      ] }),
+      ...turn.calls.slice(-CALLS_PER_TURN).map((call, i) => jsxs('div', { key: i, style: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', gap: 10, fontSize: 11, padding: '1px 0 1px 8px', color: call.status === 'error' || call.status === 'blocked' ? TONE.warn : TONE.muted }, children: [
+        jsx('span', { style: { color: TONE.off, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }, children: clockTime(call.time) }),
+        jsx('span', { style: { ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--ui-text-primary)' }, children: call.tool || 'unknown tool' }),
+        jsx('span', { children: STATUS_WORD[call.status] || call.status || '' }),
+      ] })),
+      turn.calls.length > CALLS_PER_TURN ? jsx('div', { style: { fontSize: 10.5, color: TONE.off, paddingLeft: 8 }, children: `+${turn.calls.length - CALLS_PER_TURN} earlier in this turn` }) : null,
+    ] })),
+  ] });
 }

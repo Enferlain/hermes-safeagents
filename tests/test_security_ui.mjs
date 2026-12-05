@@ -82,6 +82,8 @@ function harness(initialValues = {}) {
     useEffect: (fn, deps) => { const i = cursor++; const old = slots[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) { old?.cleanup?.(); const item = { deps }; slots[i] = item; effects.push(() => { item.cleanup = fn(); }); } },
     useQuery: options => { queries.push(options); return { data: data[options.queryKey.at(-1)], error: errors[options.queryKey.at(-1)] || null, refetch: async () => {} }; },
   });
+  // Legacy tests exercise the Details tab; Overview tests pass { paneTab: 'overview' }.
+  c.setPaneTab(initialValues.paneTab || 'details');
   const ctx = { entries: [], rest: async (path, options) => { calls.push({ path, options }); return path === '/inspect' ? { content: 'LOCAL RAW SECRET' } : options?.method === 'POST' ? { success: true } : data[path.split('?')[0].slice(1)]; }, register: entry => { ctx.entries.push(entry); if (entry.area === 'statusBar.right') ctx.entry = entry; return () => {}; } };
   function render(node, path = 'root') {
     if (node == null || typeof node !== 'object') return node;
@@ -1555,7 +1557,7 @@ test('technical identity trims the redundant session prefix from turn and api-re
 
 test('pane does not create a raw CSS scroll context', () => {
   const h = harness(); h.c.plugin.register(h.ctx); h.open();
-  const pane = h.nodes(h.draw()).find(n => n.type === 'div' && n.props.style?.padding === 12);
+  const pane = h.nodes(h.draw()).find(n => n.type === 'div' && n.props['data-pane-root'] === true);
   assert.ok(pane, 'pane wrapper exists');
   assert.equal(pane.props.style.overflowY, undefined, 'scrolling belongs to the SDK ScrollArea, not raw overflow');
 });
@@ -1761,4 +1763,180 @@ test('diagnostics text is selectable for copying', () => {
     && h.nodes(n).some(c => c.type === 'summary' && c.props.children === 'Diagnostics'));
   assert.ok(details, 'Diagnostics section present');
   assert.equal(details.props.style?.userSelect, 'text', 'diagnostics body selects as text');
+});
+
+// ---- Overview tab ---------------------------------------------------------------------------
+function overviewFixture(extra = {}) {
+  const now = Date.now() / 1000;
+  return { observed_at: now - 1, state: 'watching', reason: null,
+    layers: [{ id: 'guard', label: 'Guard · SafeAgents', state: 'ok', detail: 'ok' }, { id: 'enforcement', label: 'Enforcement', state: 'off', detail: 'Observation only' }],
+    today: { since: now - 3600, tz_offset_s: 0, calls: 7, findings: 1, block_level: 0, rolling_24h: { hourly_calls: Array(24).fill(1), hours_with_findings: Array(24).fill(false) } },
+    needs_you: { count: 1, complete: true, scope: 'current_managed_run', items: [{ id: 'journal:x:1', title: 'Unfamiliar network host', tag: 'FLAG', tool: 'terminal', time: now - 60, explanation: 'Would be blocked under enforcement; recorded only; the judge was not consulted.', session_id: 's', follow_up: false, conflict: false }] },
+    activity: { session_id: 's', calls: 1, turns: [{ turn_id: 't', started: now - 60, count: 1, calls: [{ time: now - 60, tool: 'terminal', status: 'completed' }] }] },
+    ...extra };
+}
+function overviewHarness(overview = overviewFixture(), statusExtra = {}, values = {}) {
+  const h = harness({ paneTab: 'overview', ...values });
+  h.data.overview = overview;
+  h.data.status = { ...h.data.status, subsystems: { review: { healthy: true }, follow_up: { healthy: true } },
+    attention: { healthy: true, scope: 'current_managed_run', needs_review: 1, follow_up_count: 0, follow_up_events: [],
+      events: [{ id: 'journal:x:1', signals: [], reviewable: true, follow_up: false, verdict: 'flagged' }] }, ...statusExtra };
+  h.c.plugin.register(h.ctx);
+  return h;
+}
+const overviewButton = (h, text) => h.nodes(h.draw()).find(n => n.type === 'button' && n.props.children === text);
+const followButton = h => h.nodes(h.draw()).find(n => n.type === 'button' && n.props['aria-label']?.startsWith('Follow up later'));
+
+test('overview validator accepts the backend shape and rejects malformed counts or states', () => {
+  const c = load();
+  assert.ok(c.overviewView(overviewFixture()));
+  assert.ok(c.overviewView(overviewFixture({ today: null, activity: null })), 'unknown sections are null, not invalid');
+  for (const bad of [{ state: 'observing' }, { layers: null }, { layers: [{ id: 'x', label: 'X', state: 'great' }] },
+    { needs_you: { count: -1, complete: true, items: [] } }, { needs_you: { count: 1, complete: 'yes', items: [] } },
+    { today: { calls: '7', findings: 0, block_level: 0, rolling_24h: {} } }, { activity: { turns: 'none' } }])
+    assert.equal(c.overviewView(overviewFixture(bad)), null, JSON.stringify(bad));
+  assert.equal(c.resourceValid('overview', { state: 'watching' }), false);
+});
+
+test('layout follows pane width with narrow as the fallback', () => {
+  const c = load();
+  assert.equal(c.layoutFor(null), 'narrow');
+  assert.equal(c.layoutFor(300), 'narrow');
+  assert.equal(c.layoutFor(420), 'medium');
+  assert.equal(c.layoutFor(859), 'medium');
+  assert.equal(c.layoutFor(860), 'wide');
+});
+
+test('overview is the default tab and shows Watching only for verified coverage', () => {
+  const h = overviewHarness();
+  h.draw();
+  assert.ok(h.queries.some(q => q.queryKey.at(-1) === 'overview'));
+  assert.match(visibleText(h.draw()), /Watching/);
+  for (const [state, text] of [['partly_watching', /Partly watching/], ['not_watching', /Not watching/], ['unknown', /Coverage unknown/]]) {
+    const other = overviewHarness(overviewFixture({ state, reason: 'Proxy identity unverified' }));
+    const shown = visibleText(other.draw());
+    assert.match(shown, text);
+    assert.doesNotMatch(shown, /\bWatching\b/, `${state} never reads as Watching`);
+    assert.match(shown, /Proxy identity unverified/);
+  }
+  const stale = overviewHarness(overviewFixture({ observed_at: Date.now() / 1000 - 600 }));
+  assert.match(visibleText(stale.draw()), /Coverage unknown/);
+  assert.doesNotMatch(visibleText(stale.draw()), /\bWatching\b/);
+});
+
+test('unknown counts render as a dash, never as zero, and nothing claims a call was stopped', () => {
+  const h = overviewHarness(overviewFixture({ today: null, activity: null,
+    needs_you: { count: null, complete: false, scope: null, items: [] } }));
+  const tree = h.draw();
+  const labels = h.nodes(tree).map(n => n.props?.['aria-label']).filter(Boolean);
+  for (const name of ['calls today: unknown', 'need you: unknown', 'block-level: unknown']) assert.ok(labels.includes(name), name);
+  const text = visibleText(tree);
+  assert.match(text, /Review records are unavailable/);
+  assert.match(text, /Hourly activity unknown/);
+  assert.match(text, /Tool activity is unavailable/);
+  assert.doesNotMatch(text, /\b(was blocked|stopped it|prevented)\b/i);
+  const quiet = overviewHarness(); const headline = quiet.nodes(quiet.draw()).find(n => n.props?.['aria-label'] === 'Today');
+  assert.match(visibleText(headline), /block-level/);
+  assert.doesNotMatch(visibleText(headline), /\bblocked\b/i, 'headline says block-level, not blocked');
+});
+
+test('labelling posts once with the stored value and is refused unless status lists the finding as open', async () => {
+  const h = overviewHarness();
+  await overviewButton(h, 'Expected').props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.filter(c => c.path === '/label').map(c => c.options.body))), [{ id: 'journal:x:1', value: 'authorized' }]);
+  const follow = h.nodes(h.draw()).find(n => n.type === 'button' && n.props['aria-label']?.startsWith('Follow up later'));
+  await follow.props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.filter(c => c.path === '/follow-up').map(c => c.options.body))), [{ id: 'journal:x:1', open: true }]);
+  for (const statusExtra of [
+    { attention: { healthy: true, scope: 'current_managed_run', needs_review: 0, follow_up_count: 0, follow_up_events: [], events: [] } },
+    { attention: { healthy: false, scope: 'current_managed_run', needs_review: null, follow_up_count: 0, follow_up_events: [], events: [{ id: 'journal:x:1', signals: [], reviewable: true, follow_up: false }] } },
+    { subsystems: { review: { healthy: false }, follow_up: { healthy: false } } },
+    { observed_at: new Date(Date.now() - 600000).toISOString() },
+  ]) {
+    const refused = overviewHarness(overviewFixture(), statusExtra);
+    const button = overviewButton(refused, 'Unwanted');
+    assert.equal(button.props.disabled, true, JSON.stringify(statusExtra));
+    await button.props.onClick();
+    await refused.nodes(refused.draw()).find(n => n.props?.['aria-label']?.startsWith('Follow up later')).props.onClick();
+    assert.equal(refused.calls.filter(c => c.options?.method === 'POST').length, 0, JSON.stringify(statusExtra));
+  }
+});
+
+test('a failed label save is reported on the card', async () => {
+  const h = overviewHarness();
+  h.ctx.rest = async (path, options) => { h.calls.push({ path, options }); return options?.method === 'POST' ? { success: false } : h.data[path.split('?')[0].slice(1)]; };
+  await overviewButton(h, 'Unwanted').props.onClick();
+  assert.match(visibleText(h.draw()), /Label not saved/);
+});
+
+test('unresolved owner shows Not covered on the overview without any REST call', async () => {
+  const h = overviewHarness(overviewFixture(), {}, { focusedSessionOwner: null });
+  const tree = h.draw();
+  assert.match(visibleText(tree), /Not covered/);
+  assert.ok(h.queries.every(q => q.enabled === false));
+  assert.equal(h.calls.length, 0);
+});
+
+test('overview request failure points to Details and the tab choice persists across reopen', () => {
+  const h = overviewHarness();
+  h.errors.overview = new Error('boom'); h.data.overview = undefined;
+  const text = visibleText(h.draw());
+  assert.match(text, /Overview unavailable: boom/);
+  overviewButton(h, 'Open Details').props.onClick();
+  assert.ok(h.nodes(h.draw()).some(n => n.props?.['aria-label'] === 'Security'), 'Details panel shown');
+  h.close(); h.open();
+  assert.ok(h.nodes(h.draw()).some(n => n.props?.['aria-label'] === 'Security'), 'still Details after reopening');
+  const tab = h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Overview tab');
+  tab.props.onClick();
+  assert.ok(h.nodes(h.draw()).some(n => n.props?.['aria-label'] === 'Security overview'));
+});
+
+test('activity without a session asks to open a conversation instead of showing zero', () => {
+  const h = overviewHarness(overviewFixture({ activity: { session_id: null, calls: 0, turns: [] } }));
+  assert.match(visibleText(h.draw()), /Open a conversation to see its tool calls/);
+});
+
+test('the real module default opens on Overview without any test override', () => {
+  const c = load();
+  assert.equal(typeof c.setPaneTab, 'function');
+  const src = readFileSync(file, 'utf8');
+  assert.match(src, /let paneTab = 'overview';/);
+});
+
+test('labelled, unreviewable or mismatched findings refuse actions; a double click posts once', async () => {
+  const event = extra => ({ attention: { healthy: true, scope: 'current_managed_run', needs_review: 0, follow_up_count: 0, follow_up_events: [],
+    events: [{ id: 'journal:x:1', signals: [], reviewable: true, follow_up: false, verdict: 'flagged', ...extra }] } });
+  for (const extra of [{ human_label: 'authorized' }, { reviewable: false }]) {
+    const h = overviewHarness(overviewFixture(), event(extra));
+    await overviewButton(h, 'Expected').props.onClick();
+    await followButton(h).props.onClick();
+    assert.equal(h.calls.filter(c => c.options?.method === 'POST').length, 0, JSON.stringify(extra));
+  }
+  const conflict = overviewHarness(overviewFixture(), event({ human_label: 'authorized', review_conflict: true }));
+  assert.equal(overviewButton(conflict, 'Expected').props.disabled, false, 'a review conflict is still open');
+  const mismatch = overviewHarness(overviewFixture(), event({ follow_up: true }));
+  await followButton(mismatch).props.onClick();
+  assert.equal(mismatch.calls.length, 0, 'follow-up state shown must match the stored state');
+  const h = overviewHarness();
+  let release; h.ctx.rest = (path, options) => { h.calls.push({ path, options }); return new Promise(done => { release = () => done({ success: true }); }); };
+  const click = overviewButton(h, 'Expected').props.onClick;
+  const first = click(); await click();
+  release(); await first;
+  assert.equal(h.calls.filter(c => c.path === '/label').length, 1);
+});
+
+test('a failed refresh after a successful save is not reported as a failed save', async () => {
+  const h = overviewHarness();
+  h.ctx.rest = async (path, options) => { h.calls.push({ path, options }); return { success: true }; };
+  await overviewButton(h, 'Unwanted').props.onClick();
+  assert.doesNotMatch(visibleText(h.draw()), /not saved/);
+});
+
+test('future-dated or stale overviews show unknown coverage and unknown layers', () => {
+  for (const offset of [-600, 120]) {
+    const h = overviewHarness(overviewFixture({ observed_at: Date.now() / 1000 + offset }));
+    const text = visibleText(h.draw());
+    assert.match(text, /Coverage unknown/, String(offset));
+    assert.doesNotMatch(text, /\brunning\b/, 'no stale green layer states');
+  }
 });

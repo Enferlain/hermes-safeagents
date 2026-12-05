@@ -158,3 +158,21 @@ The SafeAgents proxy loads it as `--plugin …/selfguard.py:checks`, producing H
 Unknown values are `null`, never zero. Verdicts are SafeAgents' scores, not outcomes: while monitoring only observes, nothing is stopped, and the explanations say so (for example "Scored block-level; monitoring only observes, so nothing was stopped").
 
 Titles come from `finding_titles.json`, which `scripts/build_finding_titles.py` generates from the installed SafeAgents and atif-scan check specs (run it with the trial venv's Python after an upgrade), plus the rule-reason table and the self-protection titles. Explanations are fixed templates over recorded fields. No model writes them.
+
+## Pane: Overview and Details tabs (pane-overview-ui)
+
+The pane opens on **Overview**, drawn from `/overview`. **Details** is the earlier detailed panel, unchanged. The tab you pick stays chosen until the desktop app reloads the plugin.
+
+The Overview tab shows:
+- **Header:** coverage, with one dot per protection layer (hover for its detail).
+- **Headline numbers:** calls today, findings that need you, and block-level scores.
+- **A 24-hour strip:** amber marks the hours that had findings.
+- **Needs you:** the first finding opens as a card. Wide panes show up to four cards.
+- **This conversation:** tool calls grouped by turn.
+- **Protection:** the layers.
+
+Layout follows the pane's width: narrow below 420 px, two columns below 860 px, and a headline band with two columns above that.
+
+The rules that keep it honest:
+- **Wording:** "Watching" appears only for verified coverage, while the data is under a minute old. Unknown counts show "—". The headline says "block-level", because nothing is stopped while monitoring only observes.
+- **Labels:** Expected, Unwanted and the follow-up toggle are post-hoc annotations. They are enabled only while the live status lists the finding as open, in healthy, fresh review records.

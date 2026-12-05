@@ -6,6 +6,13 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Pane Overview tab (OpenSpec `pane-overview-ui`; hermes-safeagents-5k9): the pane now opens on an at-a-glance view drawn from `GET /overview`.
+  - Coverage, headline numbers, a 24-hour strip, open findings as cards with post-hoc labels, this conversation's turns and the protection layers.
+  - The layout adapts to the pane's width, using theme colours.
+  - The existing panel moves, unchanged, to a Details tab.
+  - Label actions are refused unless the live status still lists the finding as open, in healthy, fresh records.
+  - Source only; not installed.
+
 - Pane overview API (OpenSpec `pane-overview`; hermes-safeagents-5k9): `GET /overview`, a ready-to-draw projection for the redesigned pane.
   - Coverage state with a reason, protection layers, today's counts with 24 hourly buckets, open findings, and this session's activity by turn.
   - Findings carry plain titles from a catalogue generated from the installed check specs (for example "Possible credential-like value" instead of `observation.credentials_exposed`), and template explanations from recorded fields.
