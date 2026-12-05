@@ -15,14 +15,14 @@ import sqlite3
 from contextlib import closing
 
 if __package__:
-    from .shadow import _redact_text, _sensitive
+    from .shadow import _redact_text, _sensitive, bounded_arguments
 else:  # file-path loaders (service._sibling, tests)
     import importlib.util as _util
     from pathlib import Path as _Path
     _spec = _util.spec_from_file_location('hermes_safeagents_shadow_for_context', _Path(__file__).with_name('shadow.py'))
     _shadow = _util.module_from_spec(_spec)
     _spec.loader.exec_module(_shadow)
-    _redact_text, _sensitive = _shadow._redact_text, _shadow._sensitive
+    _redact_text, _sensitive, bounded_arguments = _shadow._redact_text, _shadow._sensitive, _shadow.bounded_arguments
 
 PREVIEW_CHARS = 120
 REQUEST_CHARS = 80
@@ -76,7 +76,7 @@ def preview(tool, arguments):
             return _short(arguments, PREVIEW_CHARS)
         try:
             arguments = json.loads(arguments)
-        except ValueError:
+        except (ValueError, RecursionError):
             return _short(arguments, PREVIEW_CHARS)
     if isinstance(arguments, str):
         return _short(arguments, PREVIEW_CHARS)
@@ -133,7 +133,7 @@ def read(db_path, session_id=None, session_ids=()):
                 for (raw,) in rows:
                     try:
                         calls = json.loads(raw) if isinstance(raw, str) and len(raw) <= 4 * PARSE_LIMIT else []
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     for call in calls if isinstance(calls, list) else []:
                         function = call.get('function') if isinstance(call, dict) else None
@@ -164,3 +164,131 @@ def read(db_path, session_id=None, session_ids=()):
             except Exception:  # noqa: BLE001
                 out['titles'] = {}
     return out
+
+
+FULL_CHARS = 4000        # full-call view: the shadow scorer's rendered-argument limit
+REASON_CHARS = 800
+FIND_BEFORE_S, FIND_AFTER_S = 15, 120  # journal record time vs the assistant row that carried the call
+FIND_ROWS = 300
+
+
+# A PEM block from its header (or the shared redaction's header marker, which replaces only the header
+# line) through its END line, or to the end of the text when the END line is missing or cut away.
+PEM_BLOCK = re.compile(r'(?:-----BEGIN[^\n]*|\[REDACTED:private_key\])[\s\S]*?(?:-----END[^\n]*-----|\Z)')
+
+
+def _strip_pem(text):
+    return PEM_BLOCK.sub('[REDACTED:pem_block]', text)
+
+
+def full_arguments(arguments):
+    """(text, truncated): the whole call for a person to read, redacted like the shadow scorer's rendering
+    (patterns, credential-named keys and flags, a second pass over the text) plus PEM bodies, at most
+    FULL_CHARS. Multi-line string values are shown as they are, not JSON-escaped."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments[:PARSE_LIMIT * 4])
+        except (ValueError, RecursionError):
+            text, _ = _redact_text(_strip_pem(arguments[:FULL_CHARS + RAW_CUT]))
+            text = FLAG_VALUE.sub(lambda m: m.group(1) + '[REDACTED:flag_value]', text)
+            return text[:FULL_CHARS], len(arguments) > FULL_CHARS
+    try:
+        rendered, _ = bounded_arguments(arguments)
+    except (ValueError, RecursionError):
+        return '[arguments could not be rendered]', False
+    if isinstance(rendered, str):
+        text, truncated = rendered, rendered.endswith(' [...]')
+    elif isinstance(rendered, dict):
+        lines = []
+        for key, value in rendered.items():
+            if isinstance(value, str) and ('\n' in value or len(value) > 80):
+                lines.append(f'{key}:\n{value}')
+            else:
+                lines.append(f'{key}: {json.dumps(value, ensure_ascii=False)}')
+        text, truncated = '\n'.join(lines), False
+    else:
+        text, truncated = json.dumps(rendered, ensure_ascii=False, indent=2), False
+    text = FLAG_VALUE.sub(lambda m: m.group(1) + '[REDACTED:flag_value]', _strip_pem(text))
+    text, _ = _redact_text(text)
+    return (text[:FULL_CHARS], truncated or len(text) > FULL_CHARS)
+
+
+def reason_text(judge):
+    """The judge's recorded explanation after its 'allow:'/'block:'/'error:' outcome word, redacted and cut."""
+    if not isinstance(judge, str) or ':' not in judge:
+        return None
+    reason = judge.split(':', 1)[1]
+    reason = re.sub(r'\s*observation_id=[0-9a-f-]{36}', '', reason)
+    cleaned = FLAG_VALUE.sub(lambda m: m.group(1) + '[REDACTED:flag_value]', ' '.join(_strip_pem(reason[:REASON_CHARS + RAW_CUT]).split()))
+    cleaned, _ = _redact_text(cleaned)
+    return (cleaned[:REASON_CHARS - 1] + '…' if len(cleaned) > REASON_CHARS else cleaned) or None
+
+
+def proxy_request(task):
+    """The latest user text the proxy saw (SafeAgents joins every user-role message, newest last), skipping
+    wire text nobody typed and Hermes's 'Current time:' context lines. A fallback when no conversation
+    is linked; it can include harness text."""
+    if not isinstance(task, str):
+        return None
+    for part in reversed(task.split('\n\n')):
+        lines = [line for line in part.splitlines() if line.strip() and not line.startswith('Current time:')]
+        text = '\n'.join(lines).strip()
+        if text and not NOT_TYPED.match(text) and text != '[...]':
+            return _short(text, 300)
+    return None
+
+
+def canonical(arguments):
+    """Arguments compared as data: parsed JSON re-encoded with sorted keys, else the raw text; None if absent."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except (ValueError, RecursionError):
+            return arguments
+    try:
+        return json.dumps(arguments, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def find_call(db_path, tool, arguments, stamp):
+    """The Hermes call a journal finding refers to, searched in every session: an assistant row within the
+    window whose tool call has the same tool, an id, and identical arguments (compared as data). Unique or
+    nothing: {'session_id', 'tool_call_id', 'time', 'title', 'request'} or None."""
+    target = canonical(arguments) if isinstance(arguments, str) and len(arguments) <= 4 * PARSE_LIMIT else None
+    if not (isinstance(tool, str) and target and isinstance(stamp, (int, float))):
+        return None
+    try:
+        if not db_path.is_file():
+            return None
+        with _connect(db_path) as db:
+            rows = db.execute('SELECT session_id, timestamp, tool_calls FROM messages WHERE role=\'assistant\' '
+                              'AND tool_calls IS NOT NULL AND timestamp BETWEEN ? AND ? ORDER BY id LIMIT ?',
+                              (stamp - FIND_BEFORE_S, stamp + FIND_AFTER_S, FIND_ROWS)).fetchall()
+            hits = []
+            for sid, when, raw in rows:
+                try:
+                    calls = json.loads(raw) if isinstance(raw, str) and len(raw) <= 4 * PARSE_LIMIT else []
+                except (ValueError, RecursionError):
+                    continue
+                for call in calls if isinstance(calls, list) else []:
+                    function = call.get('function') if isinstance(call, dict) else None
+                    cid = call.get('id') if isinstance(call, dict) and isinstance(call.get('id'), str) else (call.get('call_id') if isinstance(call, dict) else None)
+                    if (isinstance(function, dict) and function.get('name') == tool and isinstance(cid, str) and cid
+                            and canonical(function.get('arguments')) == target):
+                        hits.append((sid, cid, when))
+            if len({(sid, cid) for sid, cid, _ in hits}) != 1:
+                return None
+            sid, cid, when = hits[0]
+            title = db.execute('SELECT substr(title, 1, 400) FROM sessions WHERE id=?', (sid,)).fetchone()
+            try:
+                users = db.execute('SELECT substr(content, 1, ?) FROM messages WHERE session_id=? AND role=\'user\' '
+                                   'AND display_kind IS NULL AND active=1 AND timestamp<=? ORDER BY id DESC LIMIT 20',
+                                   (RAW_CUT * 4, sid, when + 1)).fetchall()
+            except sqlite3.Error:
+                users = []
+            request = next((line for (content,) in users if (line := request_line(content))), None)
+            return {'session_id': sid, 'tool_call_id': cid, 'time': when,
+                    'title': _short(title[0], REQUEST_CHARS) if title else None, 'request': request}
+    except (OSError, ValueError, sqlite3.Error):
+        return None

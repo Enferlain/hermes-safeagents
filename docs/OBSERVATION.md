@@ -207,3 +207,12 @@ A finding is pinned to a call only when the tool matches, Hermes dispatched the 
   - "need you" counts open findings from any day.
 - **Other windows are labelled:** current-run Guard and Judge totals sit in the diagnostics fold, and the evaluation tiles are stored history.
 - **Wide panes** show open findings in one row that scrolls sideways (swipe, Shift+wheel or the arrows).
+
+**Finding detail (finding-detail).** In Details, **Show full call & context** on a finding loads, on demand:
+- the whole call, credential-redacted and cut at 4,000 characters;
+- which check fired (the journal does not record the matched text);
+- the judge's reason;
+- what the call was for;
+- the Hermes conversation it belongs to.
+
+The conversation is found in every session by the same tool and identical arguments (compared as data) near that time. When no single call matches, the panel says so. The endpoint is `GET /finding/{id}`. It is off with `HERMES_SAFEAGENTS_PREVIEWS=0`, and `/events` stays argument-free.

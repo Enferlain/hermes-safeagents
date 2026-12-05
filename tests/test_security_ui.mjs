@@ -2155,3 +2155,22 @@ test('pane content is pinned to the pane width so long single-line previews cann
   assert.equal(content.props.style.containerType, 'inline-size', 'inline-size containment stops the Radix table box from growing');
   assert.equal(content.props.style.width, '100%');
 });
+
+test('a Details finding opens its full call and context on demand, and hides unknown identity rows', () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 1, events: [attentionEvent({ id: 'journal:abcdefabcdef:1', review_id: 'journal:abcdefabcdef:1', journal_id: 'journal:abcdefabcdef:1', human_label: null })] };
+  h.data.finding = { id: 'journal:abcdefabcdef:1', tool: 'execute_code', arguments: 'code:\nimport os\nprint(1)', arguments_truncated: false,
+    signals: [{ id: 'observation.credentials_exposed', severity: 'low', title: 'Possible credential-like value' }],
+    judge: { outcome: 'allow', consulted: true, reason: 'local test value' }, request: { text: 'Check my setup', source: 'conversation' },
+    conversation: { session_id: 'S', title: 'Key setup', time: 1794355200, status: 'completed' } };
+  const findButton = () => h.nodes(h.draw()).find(n => n.type === 'button' && n.props.children === 'Show full call & context');
+  assert.equal(h.queries.some(q => q.queryKey.at(-1) === 'finding'), false, 'nothing loads until asked');
+  findButton().props.onClick();
+  const tree = h.draw();
+  assert.equal(h.queries.filter(q => q.queryKey.at(-1) === 'finding').at(-1).refetchInterval, false, 'fetched once, not polled');
+  const text = visibleText(h.nodes(tree).find(n => n.props?.['aria-label'] === 'Full call and context'));
+  for (const part of [/print\(1\)/, /Possible credential-like value · low/, /Allowed — local test value/, /Check my setup/, /First line of your message in the linked conversation/, /Key setup/, /Hermes recorded: done/]) assert.match(text, part);
+  const identity = visibleText(openAll(h.nodes(tree).find(n => n.props?.['aria-label'] === 'Findings')));
+  assert.doesNotMatch(identity, /Turn:\s+Unknown|Without a session/);
+  assert.match(identity, /Event ID/);
+});

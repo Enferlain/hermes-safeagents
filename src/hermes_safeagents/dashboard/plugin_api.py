@@ -112,6 +112,11 @@ def events(session_id: str | None = None, all_sessions: bool = False,
     return call('events', session_id=session_id, all_sessions=all_sessions, include_probes=include_probes, limit=limit)
 
 
+@router.get('/finding/{event_id}')
+def finding(event_id: str):
+    return call('finding', event_id=event_id)
+
+
 @router.get('/events/{event_id}')
 def event(event_id: str):
     return call('event', event_id=event_id)

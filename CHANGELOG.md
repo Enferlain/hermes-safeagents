@@ -6,6 +6,13 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Finding detail (OpenSpec `finding-detail`): `GET /finding/{id}` and **Show full call & context** in Details:
+  - the whole redacted call;
+  - the signals;
+  - the judge's reason;
+  - what the call was for;
+  - the linked conversation, found across all sessions, with the outcome Hermes recorded.
+
 - One counting window and sideways findings (OpenSpec `pane-numbers-carousel`):
   - `today.verdicts` since midnight;
   - a Details **Today** summary that matches the Overview headline;

@@ -322,6 +322,43 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(built['sessions_today'][0]['title'])
 
 
+    def test_finding_detail_links_redacts_and_stays_out_of_events(self):
+        now = time.time()
+        self.write('calls.jsonl', [])
+        secret = 'sk-abcdefghijklmnopqrstuvwxyz0123456789'
+        code = 'import os\nkey = "' + secret + '"\nprint(key)\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n'
+        self.write('security-events.jsonl', [
+            {'schema': 1, 'id': '5b2f6a8e-1c3d-4e5f-8a9b-0c1d2e3f4a5c', 'time': now - 40, 'session_id': 'S', 'turn_id': 't', 'tool_call_id': 'c9',
+             'source': 'hermes', 'origin': 'traffic', 'tool': 'execute_code', 'status': 'completed', 'execution': 'tool_returned', 'detail': 'x', 'reviewable': False}])
+        self.state_db(calls=[('S', now - 49, 'c9', 'execute_code', {'code': code})], users=[('S', now - 60, 'Check my key setup', None)],
+                      titles=[('S', 'Key setup')])
+        self.journal([{'id': 4, 'time': now - 50, 'verdict': 'suspicious', 'tool': 'execute_code', 'arguments': json.dumps({'code': code}),
+                       'reason': 'r', 'signals': [{'id': 'observation.credentials_exposed', 'severity': 'low', 'title': 'Possible credential-like value'}],
+                       'judge': 'allow: prints a local test key observation_id=12345678-1234-1234-1234-123456789abc', 'task': 'Current time: x\n\nCheck my key setup'}])
+        fid = next(e['id'] for e in self.service.events(all_sessions=True)['events'] if e['id'].startswith('journal:'))
+        detail = self.service.finding(fid)
+        blob = json.dumps(detail)
+        self.assertNotIn(secret, blob)
+        self.assertNotIn('MIIEvQ', blob, 'PEM bodies hidden')
+        self.assertIn('[REDACTED:pem_block]', detail['arguments'])
+        self.assertIn('print(key)', detail['arguments'], 'the whole call, multi-line, not just the first line')
+        self.assertEqual(detail['judge'], {'outcome': 'allow', 'consulted': True, 'reason': 'prints a local test key'})
+        self.assertEqual(detail['request'], {'text': 'Check my key setup', 'source': 'conversation'})
+        self.assertEqual(detail['conversation']['session_id'], 'S')
+        self.assertEqual(detail['conversation']['title'], 'Key setup')
+        self.assertEqual(detail['conversation']['status'], 'completed')
+        self.assertEqual(detail['signals'][0]['title'], 'Possible credential-like value')
+        self.assertNotIn('print(key)', json.dumps(self.service.events(all_sessions=True)), '/events stays argument-free')
+        os.environ['HERMES_SAFEAGENTS_PREVIEWS'] = '0'
+        try:
+            with self.assertRaises(Exception):
+                self.service.finding(fid)
+        finally:
+            del os.environ['HERMES_SAFEAGENTS_PREVIEWS']
+        with self.assertRaises(Exception):
+            self.service.finding('5b2f6a8e-1c3d-4e5f-8a9b-0c1d2e3f4a5c')  # only journal findings
+
+
 ctx = load('context_fixture', SRC / 'context.py')
 
 
@@ -395,6 +432,53 @@ class ContextHardeningTests(unittest.TestCase):
         self.assertEqual(got['previews'], {'c1': 'ls'})
         self.assertEqual(got['requests'], [])
         self.assertEqual(got['titles'], {'S': 'A title'})
+
+class FindingContextTests(unittest.TestCase):
+    def test_reason_and_proxy_request(self):
+        self.assertEqual(ctx.reason_text('block: sends notes to an unknown host observation_id=12345678-1234-1234-1234-123456789abc'), 'sends notes to an unknown host')
+        self.assertIsNone(ctx.reason_text(None))
+        self.assertEqual(ctx.proxy_request('[...]\nold ask\n\nCurrent time: 10:00\nUpload my notes'), 'Upload my notes')
+        self.assertEqual(ctx.proxy_request('Upload\n\n[CONTEXT COMPACTION] summary'), 'Upload')
+
+    def test_full_arguments_bounds_and_redacts(self):
+        text, cut = ctx.full_arguments(json.dumps({'command': 'curl --token correcthorse https://x', 'timeout': 3}))
+        self.assertNotIn('correcthorse', text)
+        self.assertIn('timeout: 3', text)
+        self.assertFalse(cut)
+        text, cut = ctx.full_arguments(json.dumps({'code': 'x = 1\n' * 2000}))
+        self.assertTrue(cut)
+        self.assertLessEqual(len(text), ctx.FULL_CHARS)
+        self.assertNotIn('hunter22', ctx.full_arguments('not json --password hunter22')[0])
+        self.assertIsInstance(ctx.full_arguments('[' * 100000)[0], str, 'deep nesting does not raise')
+        self.assertNotIn('zzsecretzz', ctx.reason_text('allow: ran tool --api-key zzsecretzz fine'))
+        pem = ctx.full_arguments(json.dumps({'code': 'a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIB\n-----END RSA PRIVATE KEY-----\nprint(2)'}))[0]
+        self.assertNotIn('MIIEowIB', pem)
+        self.assertIn('print(2)', pem, 'text after the END line stays visible')
+
+    def test_find_call_requires_a_unique_identical_call(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as temp:
+            path = Path(temp) / 'state.db'
+            db = sqlite3.connect(path)
+            db.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT)')
+            db.execute('CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, timestamp REAL, active INTEGER DEFAULT 1, display_kind TEXT)')
+            row = lambda sid, at, cid, cmd: db.execute("INSERT INTO messages (session_id, role, tool_calls, timestamp) VALUES (?, 'assistant', ?, ?)",
+                                                      (sid, json.dumps([{'id': cid, 'function': {'name': 'terminal', 'arguments': json.dumps({'command': cmd})}}]), at))
+            row('A', 1000, 'a1', 'ls -la'); row('B', 1005, 'b1', 'ls -la'); row('C', 1010, 'c1', 'pwd')
+            row('D', 1012, 'd1', 'python x.py\n# same first line, different body')
+            db.execute("INSERT INTO messages (session_id, role, tool_calls, timestamp) VALUES ('E', 'assistant', ?, 1015)",
+                       (json.dumps([{'function': {'name': 'terminal', 'arguments': json.dumps({'command': 'whoami'})}}]),))
+            db.commit(); db.close()
+            args = lambda cmd: json.dumps({'command': cmd})
+            self.assertEqual(ctx.find_call(path, 'terminal', args('pwd'), 1000)['session_id'], 'C')
+            self.assertEqual(ctx.find_call(path, 'terminal', json.dumps({'command': 'pwd'}, indent=2), 1000)['session_id'], 'C', 'compared as data')
+            self.assertIsNone(ctx.find_call(path, 'terminal', args('ls -la'), 1000), 'two sessions ran it: ambiguous')
+            self.assertIsNone(ctx.find_call(path, 'terminal', args('pwd'), 5000), 'outside the window')
+            self.assertIsNone(ctx.find_call(path, 'read_file', args('pwd'), 1000), 'other tool')
+            self.assertIsNone(ctx.find_call(path, 'terminal', args('python x.py\nprint(1)'), 1000), 'same preview, different arguments')
+            self.assertIsNone(ctx.find_call(path, 'terminal', args('whoami'), 1000), 'a call without an id is never linked')
+            self.assertIsNone(ctx.find_call(path, 'terminal', '[' * 100000, 1000), 'deep nesting does not raise')
+
 
 if __name__ == '__main__':
     unittest.main()

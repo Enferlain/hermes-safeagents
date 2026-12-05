@@ -107,6 +107,7 @@ function resourceValid(resource, value) {
     && Array.isArray(value.components) && value.components.every(component => component && typeof component.id === 'string'
       && typeof component.label === 'string' && typeof component.up === 'boolean');
   if (resource === 'overview') return overviewView(value) !== null;
+  if (resource === 'finding') return typeof value.id === 'string' && typeof value.arguments === 'string' && Array.isArray(value.signals);
   if (resource === 'replay') return typeof value.state === 'string' && typeof value.available === 'boolean'
     && Array.isArray(value.models) && value.models.length > 0
     && value.models.every(model => model && ['lite', 'qev'].includes(model.id) && typeof model.label === 'string' && model.label.trim())
@@ -307,7 +308,7 @@ function allowedScope(scope) { return !scopeReason(scope) && sameScope(scope); }
 function sameScope(scope) {
   return JSON.stringify(currentScope()) === JSON.stringify(scope);
 }
-function useResource(ctx, scope, resource, path, filters = []) {
+function useResource(ctx, scope, resource, path, filters = [], poll = true) {
   const query = useQuery({
     queryKey: [ID, ...scope, ...filters, resource],
     enabled: allowedScope(scope),
@@ -318,7 +319,7 @@ function useResource(ctx, scope, resource, path, filters = []) {
       if (!resourceValid(resource, result)) throw invalidResource(resource);
       return result;
     },
-    refetchInterval: POLL_MS,
+    refetchInterval: poll ? POLL_MS : false,
     staleTime: 3000,
     retry: 1,
   });
@@ -439,6 +440,8 @@ function SecurityPanel({ ctx, scope, status }) {
   const [startingReplay, setStartingReplay] = useState(null);
   const [stackBusy, setStackBusy] = useState(false);
   const [stackError, setStackError] = useState('');
+  // Findings whose full call and context are open (loaded on demand from /finding/{id}).
+  const [openFindings, setOpenFindings] = useState({});
   // Liveness heartbeat: re-render every few seconds while the pane is mounted
   // and its JS is alive. If the pane ever freezes (dead poller, caught render
   // error), the "Pane refresh" age in Diagnostics stops counting up and the
@@ -672,6 +675,10 @@ function SecurityPanel({ ctx, scope, status }) {
         : (row.sources.map(sourceLabel).join(' · ') || 'Source unknown') }),
       row.attention && known?.target ? jsx('div', { style: { marginTop: 6 }, children: targetBox(known.target) }) : null,
       row.attention && known?.explanation ? jsx('div', { style: { fontSize: 11.5, marginTop: 6 }, children: known.explanation }) : null,
+      row.attention && typeof primary.id === 'string' && primary.id.startsWith('journal:') ? jsx('button', { type: 'button', 'aria-expanded': !!openFindings[primary.id],
+        onClick: () => setOpenFindings(previous => ({ ...previous, [primary.id]: !previous[primary.id] })),
+        style: { ...linkButton, display: 'block', marginTop: 4 }, children: openFindings[primary.id] ? 'Hide full call & context' : 'Show full call & context' }) : null,
+      row.attention && openFindings[primary.id] ? jsx(FindingDetail, { ctx, scope, id: primary.id }, `detail:${primary.id}`) : null,
       row.attention ? jsxs('div', { style: { fontSize: 11, marginTop: 4, color: 'var(--ui-text-secondary)' }, children: [
         ...signals.slice(1).map((signal, i) => jsx('div', { children: `${signal.id || 'Unknown signal'} · ${signal.severity || 'Unknown severity'}` }, i)),
         jsx('div', { children: judgeSummary(primary, row.scores) }),
@@ -708,11 +715,13 @@ function SecurityPanel({ ctx, scope, status }) {
         ] }, `${event.id}:${index}`)),
         jsxs('details', { style: { paddingTop: 6 }, children: [
           jsx('summary', { style: summary, children: 'Technical identity' }),
+          // Journal findings carry no Hermes identity: their Unknown rows are noise, so they are left out.
           definitions([['Session', primary.session_id || 'Without a session'],
                        ['Turn', scopeTrim(primary.turn_id, primary.session_id) || 'Unknown'],
                        ['Tool call', primary.tool_call_id || 'Unknown'],
                        ['API request', scopeTrim(primary.api_request_id, primary.session_id) || 'Unknown'],
-                       ['Recorded status', [...new Set(row.events.map(e => e.status).filter(Boolean))].join(', ') || 'unknown']]),
+                       ['Recorded status', [...new Set(row.events.map(e => e.status).filter(Boolean))].join(', ') || 'unknown']]
+            .filter(([label, value]) => !row.attention || !['Unknown', 'Without a session'].includes(value))),
           ...row.events.map(event => jsxs('div', { style: { paddingTop: 4 }, children: [
             definitions([['Event ID', event.id]]),
             row.attention && event.detail ? jsx('div', { style: muted, children: event.detail }) : null,
@@ -1149,6 +1158,42 @@ function NeedsCarousel({ needs, ui }) {
       style: { display: 'flex', gap: 10, overflowX: 'auto', overflowY: 'hidden', scrollSnapType: 'x mandatory', overscrollBehaviorX: 'contain', paddingBottom: 6 },
       children: items.map(item => jsx('div', { key: item.id, role: 'listitem', style: { flex: `0 0 ${CARD_PX}px`, scrollSnapAlign: 'start', display: 'flex' }, children: findingCard(item, ui) })) }),
     !needs.complete && needs.count > items.length ? jsx('button', { type: 'button', onClick: ui.openDetails, style: linkButton, children: `Showing ${items.length} of ${needs.count} · open Details` }) : null,
+  ] });
+}
+// Details: one finding's full call and context, loaded only while open (GET /finding/{id}).
+function FindingDetail({ ctx, scope, id }) {
+  // Fetched once per opening: a finding's detail does not change (content-bound id).
+  const detail = useResource(ctx, scope, 'finding', `/finding/${encodeURIComponent(id)}`, [id], false);
+  const box = { marginTop: 8, padding: 10, borderRadius: 8, background: 'color-mix(in srgb, var(--ui-text-primary) 3%, transparent)', display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 };
+  if (detail.error) return jsx('div', { role: 'alert', style: { ...box, color: TONE.warn, fontSize: 11 }, children: `Couldn't load this finding: ${detail.error.message || detail.error}` });
+  const d = detail.data;
+  if (!d) return jsx('div', { style: { ...box, color: TONE.muted, fontSize: 11 }, children: 'Loading the full call…' });
+  const part = (title, children) => jsxs('div', { style: { minWidth: 0 }, children: [jsx('div', { style: { ...caption, marginBottom: 4 }, children: title }), ...children] });
+  const note = text => jsx('div', { style: { fontSize: 10.5, color: TONE.off, marginTop: 3 }, children: text });
+  const conv = d.conversation;
+  const outcome = d.judge?.outcome ? ({ allow: 'Allowed', block: 'Would block', error: 'Could not decide' })[d.judge.outcome] : null;
+  return jsxs('div', { 'aria-label': 'Full call and context', style: box, children: [
+    part('What it ran', [
+      jsx('pre', { style: { ...mono, margin: 0, fontSize: 11, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflowY: 'auto', padding: 8, borderRadius: 5,
+        border: `1px solid ${hairline}`, background: 'var(--ui-bg-card, transparent)', userSelect: 'text', WebkitUserSelect: 'text' }, children: d.arguments || '(no arguments recorded)' }),
+      note(`${d.tool || 'Tool unknown'} · known credential patterns redacted (best effort)${d.arguments_truncated ? ' · cut at 4,000 characters' : ''}`),
+    ]),
+    part('Why SafeAgents flagged it', [
+      ...(d.signals.length ? d.signals.map((signal, i) => jsx('div', { key: i, style: { fontSize: 11.5 }, children: `${signal.title || signal.id}${signal.severity ? ` · ${signal.severity}` : ''}` }))
+        : [jsx('div', { style: { fontSize: 11.5 }, children: 'No detector signal recorded (rule or judge verdict).' })]),
+      note('The journal records which check fired, not the matched text.'),
+    ]),
+    part('Judge', [jsx('div', { style: { fontSize: 11.5 }, children: d.judge?.consulted ? `${outcome}${d.judge.reason ? ` — ${d.judge.reason}` : ''}` : 'Not consulted' })]),
+    part('What it was for', [
+      jsx('div', { style: { fontSize: 11.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }, children: d.request?.text || 'Not recorded' }),
+      note(d.request?.source === 'conversation' ? 'First line of your message in the linked conversation' : 'Latest user text the proxy saw · may include harness text'),
+    ]),
+    part('Conversation', [
+      jsx('div', { style: { fontSize: 11.5 }, children: conv
+        ? `${conv.title || 'Untitled session'} · ${displayTime(conv.time)} · ${conv.status ? `Hermes recorded: ${STATUS_WORD[conv.status] || conv.status}` : 'outcome not recorded'}`
+        : 'No Hermes call with the same tool and arguments was found near that time.' }),
+      note(conv ? 'Linked by tool, time and identical arguments' : 'It may be a model request Hermes never ran, or from before Hermes kept these records.'),
+    ]),
   ] });
 }
 function findingMeta(item, now) {

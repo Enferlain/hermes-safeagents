@@ -1202,6 +1202,64 @@ class SecurityService:
         except (OSError, ValueError, ImportError):
             raise SecurityError(503, 'Local label write failed.') from None
 
+    def finding(self, event_id):
+        """Everything needed to label one journal finding, on demand (never polled in bulk): the whole call
+        (redacted), the judge's reason, the request it served and the Hermes conversation it belongs to.
+        Read-only; /events stays argument-free. Previews off (HERMES_SAFEAGENTS_PREVIEWS=0) -> 404."""
+        event_id = checked_id(event_id)
+        if not event_id.startswith('journal:') or os.environ.get('HERMES_SAFEAGENTS_PREVIEWS', '1') == '0' or not self.profile_allowed:
+            raise SecurityError(404, 'Finding detail not available.')
+        # Content-bound ids never change, so a found detail is cached (bounded); the pane fetches it once.
+        cache = self.__dict__.setdefault('_finding_cache', {})
+        if event_id in cache:
+            return cache[event_id]
+        reader = _sibling('context')
+        _, want_hash, want_index = event_id.split(':')[:3]
+        for name in ('journal.jsonl', 'local-journal.jsonl'):
+            path = self.repo_root / 'trial' / name
+            path_hash = hashlib.sha256(str(path).encode()).hexdigest()[:12]
+            if path_hash != want_hash:
+                continue
+            try:
+                rows = list(self._read(name, journal=True))
+            except (OSError, ValueError, UnicodeError, SecurityError):
+                raise SecurityError(503, 'Journal unreadable.') from None
+            for row in rows:
+                # The id carries the row index: hash only rows with that index.
+                if type(row.get('id')) is not int or str(row['id']) != want_index or journal_id(path_hash, row['id'], row) != event_id:
+                    continue
+                tool = identifier(row.get('tool'))
+                arguments, truncated = reader.full_arguments(row.get('arguments'))
+                judge = row.get('judge')
+                outcome = next((v for v in ('allow', 'block', 'error') if isinstance(judge, str) and judge.startswith(v + ':')), None)
+                db_path = self.hermes_home / 'state.db'
+                try:
+                    self._safe_path(db_path)
+                    call = reader.find_call(db_path, tool, row.get('arguments'), number(row.get('time')))
+                except (OSError, ValueError, RecursionError):
+                    call = None
+                if call:
+                    try:
+                        native = [r for r in self._read('security-events.jsonl') if r.get('tool_call_id') == call['tool_call_id']
+                                  and r.get('session_id') == call['session_id']] if (self.store_path / 'security-events.jsonl').exists() else []
+                    except (OSError, ValueError, UnicodeError, SecurityError):
+                        native = []  # outcome not recorded, rather than failing the whole detail
+                    final = max(native, key=lambda r: number(r.get('time')) or 0, default=None)
+                    call['status'] = final.get('status') if final else None
+                signals = [{'id': s['id'], 'severity': s.get('severity'), 'title': s['title'][:200] if isinstance(s.get('title'), str) else None}
+                           for s in row.get('signals') or [] if isinstance(s, dict) and isinstance(s.get('id'), str)]
+                detail = {'id': event_id, 'tool': tool, 'time': number(row.get('time')), 'verdict': row.get('verdict'),
+                        'arguments': arguments, 'arguments_truncated': truncated, 'signals': signals,
+                        'judge': {'outcome': outcome, 'consulted': outcome is not None, 'reason': reader.reason_text(judge)},
+                        'request': {'text': call['request'], 'source': 'conversation'} if call and call.get('request')
+                        else {'text': reader.proxy_request(row.get('task')), 'source': 'proxy_context'},
+                        'conversation': call}
+                if len(cache) >= 64:
+                    cache.pop(next(iter(cache)))
+                cache[event_id] = detail
+                return detail
+        raise SecurityError(404, 'Finding not found.')
+
     def event(self, event_id):
         checked_id(event_id)
         for row in self._event_rows():
