@@ -63,7 +63,7 @@ function harness(initialValues = {}) {
   const state = new Map(), queries = [], calls = [], effects = [], errors = {};
   let slots, cursor, visited;
   const el = (type, props = {}, key) => ({ type, props, key });
-  const sdk = Object.fromEntries(['Button', 'Tip', 'Codicon', 'Popover', 'PopoverContent', 'PopoverTrigger', 'ScrollArea'].map(k => [k, k]));
+  const sdk = { ...Object.fromEntries(['Button', 'Tip', 'Codicon', 'Popover', 'PopoverContent', 'PopoverTrigger', 'ScrollArea'].map(k => [k, k])), CopyButton: function CopyButton(props) { return { type: 'copy-button', props: { label: props.label, text: props.text } }; } };
   const values = { profile: 'default', gateway: 'local', connectionId: 'local', activeSessionId: 'runtime-s', focusedStoredSessionId: 's', focusedSessionOwner: { connectionId: 'local', profile: 'default' }, ...initialValues };
   const host = { state: Object.fromEntries(Object.keys(values).map(k => [k, { get: () => values[k], listen: () => () => {} }])) };
   host.paneVisibility = id => ({ listen: () => () => {}, get: () => id === 'plugin-workspace:llm-usage' || (id === 'plugin-workspace:hermes-safeagents' && !!values.paneVisible) });
@@ -2173,4 +2173,23 @@ test('a Details finding opens its full call and context on demand, and hides unk
   const identity = visibleText(openAll(h.nodes(tree).find(n => n.props?.['aria-label'] === 'Findings')));
   assert.doesNotMatch(identity, /Turn:\s+Unknown|Without a session/);
   assert.match(identity, /Event ID/);
+});
+
+test('pane text is selectable and long values get SDK copy buttons with the exact text', () => {
+  const h = harness(); h.c.plugin.register(h.ctx); h.open();
+  h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 1, events: [attentionEvent({ id: 'journal:abcdefabcdef:1', review_id: 'journal:abcdefabcdef:1', journal_id: 'journal:abcdefabcdef:1', human_label: null })] };
+  h.data.finding = { id: 'journal:abcdefabcdef:1', tool: 'terminal', arguments: 'command: "ls -la"', arguments_truncated: false, signals: [],
+    judge: { outcome: 'allow', consulted: true, reason: 'harmless listing' }, request: { text: 'List my files', source: 'conversation' }, conversation: { session_id: 'S-1', title: 'Files', time: 1794355200, status: 'completed' } };
+  const content = h.nodes(h.draw()).find(n => n.props?.['data-pane-content']);
+  assert.equal(content.props.style.userSelect, 'text');
+  h.nodes(h.draw()).find(n => n.type === 'button' && n.props.children === 'Show full call & context').props.onClick();
+  const copies = h.nodes(h.draw()).filter(n => n.type === 'copy-button').map(n => [n.props.label, n.props.text]);
+  for (const pair of [['Copy the call (redacted)', 'command: "ls -la"'], ["Copy the judge's reason", 'harmless listing'], ['Copy the request text', 'List my files'], ['Copy event ID', 'journal:abcdefabcdef:1'], ['Copy the session id', 'S-1']])
+    assert.ok(copies.some(([label, text]) => label === pair[0] && text === pair[1]), pair[0]);
+});
+
+test('command previews carry a copy button with the preview text', () => {
+  const h = overviewHarness(overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], target: 'curl -d @n https://x' }] } }));
+  const copies = h.nodes(h.draw()).filter(n => n.type === 'copy-button');
+  assert.ok(copies.some(n => n.props.label === 'Copy command preview' && n.props.text === 'curl -d @n https://x'));
 });

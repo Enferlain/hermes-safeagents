@@ -1,4 +1,6 @@
 import { Button, Tip, Codicon, ScrollArea, Popover, PopoverContent, PopoverTrigger, host, useQuery, useValue } from '@hermes/plugin-sdk';
+// Optional SDK parts are read from the namespace: a missing named export would stop the plugin from loading.
+import * as sdkAll from '@hermes/plugin-sdk';
 import { jsx, jsxs } from 'react/jsx-runtime';
 import { useState, useRef, useEffect } from 'react';
 
@@ -382,7 +384,7 @@ function SecurityPane({ ctx }) {
       compact ? jsx(SecurityOverview, { ctx, scope, status, layout: form, width: size?.width, openDetails: null }, JSON.stringify(scope))
       // The SDK ScrollArea's content box grows to its widest unwrapped line (Radix: display table,
       // min-width 100%); inline-size containment keeps the content at the pane's width instead.
-      : jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: jsx('div', { 'data-pane-content': true, style: { containerType: 'inline-size', width: '100%', minWidth: 0, maxWidth: '100%', overflowX: 'clip' },
+      : jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: jsx('div', { 'data-pane-content': true, style: { containerType: 'inline-size', width: '100%', minWidth: 0, maxWidth: '100%', overflowX: 'clip', userSelect: 'text', WebkitUserSelect: 'text' },
         children: tab === 'overview'
           ? jsx(SecurityOverview, { ctx, scope, status, layout: form, width: size?.width, openDetails: () => choose('details') }, JSON.stringify(scope))
           : jsx(SecurityPanel, { ctx, scope, status }, JSON.stringify(scope)) }) }),
@@ -723,7 +725,7 @@ function SecurityPanel({ ctx, scope, status }) {
                        ['Recorded status', [...new Set(row.events.map(e => e.status).filter(Boolean))].join(', ') || 'unknown']]
             .filter(([label, value]) => !row.attention || !['Unknown', 'Without a session'].includes(value))),
           ...row.events.map(event => jsxs('div', { style: { paddingTop: 4 }, children: [
-            definitions([['Event ID', event.id]]),
+            jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }, children: [jsx('div', { style: { flex: '1 1 auto', minWidth: 0 }, children: definitions([['Event ID', event.id]]) }), copyIcon(event.id, 'Copy event ID')] }),
             row.attention && event.detail ? jsx('div', { style: muted, children: event.detail }) : null,
             ...eventScores(event).map((score, scoreIndex) => jsxs('div', { style: { ...muted, fontSize: 11, paddingTop: 4 }, children: [
               jsx('div', { children: scoreSummary(score) }),
@@ -1168,7 +1170,8 @@ function FindingDetail({ ctx, scope, id }) {
   if (detail.error) return jsx('div', { role: 'alert', style: { ...box, color: TONE.warn, fontSize: 11 }, children: `Couldn't load this finding: ${detail.error.message || detail.error}` });
   const d = detail.data;
   if (!d) return jsx('div', { style: { ...box, color: TONE.muted, fontSize: 11 }, children: 'Loading the full call…' });
-  const part = (title, children) => jsxs('div', { style: { minWidth: 0 }, children: [jsx('div', { style: { ...caption, marginBottom: 4 }, children: title }), ...children] });
+  const part = (title, children, copy, copyLabel) => jsxs('div', { style: { minWidth: 0 }, children: [
+    jsxs('div', { style: { ...caption, marginBottom: 4, justifyContent: 'space-between' }, children: [jsx('span', { children: title }), copyIcon(copy, copyLabel)] }), ...children] });
   const note = text => jsx('div', { style: { fontSize: 10.5, color: TONE.off, marginTop: 3 }, children: text });
   const conv = d.conversation;
   const outcome = d.judge?.outcome ? ({ allow: 'Allowed', block: 'Would block', error: 'Could not decide' })[d.judge.outcome] : null;
@@ -1177,32 +1180,45 @@ function FindingDetail({ ctx, scope, id }) {
       jsx('pre', { style: { ...mono, margin: 0, fontSize: 11, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflowY: 'auto', padding: 8, borderRadius: 5,
         border: `1px solid ${hairline}`, background: 'var(--ui-bg-card, transparent)', userSelect: 'text', WebkitUserSelect: 'text' }, children: d.arguments || '(no arguments recorded)' }),
       note(`${d.tool || 'Tool unknown'} · known credential patterns redacted (best effort)${d.arguments_truncated ? ' · cut at 4,000 characters' : ''}`),
-    ]),
+    ], d.arguments, 'Copy the call (redacted)'),
     part('Why SafeAgents flagged it', [
       ...(d.signals.length ? d.signals.map((signal, i) => jsx('div', { key: i, style: { fontSize: 11.5 }, children: `${signal.title || signal.id}${signal.severity ? ` · ${signal.severity}` : ''}` }))
         : [jsx('div', { style: { fontSize: 11.5 }, children: 'No detector signal recorded (rule or judge verdict).' })]),
       note('The journal records which check fired, not the matched text.'),
     ]),
-    part('Judge', [jsx('div', { style: { fontSize: 11.5 }, children: d.judge?.consulted ? `${outcome}${d.judge.reason ? ` — ${d.judge.reason}` : ''}` : 'Not consulted' })]),
+    part('Judge', [jsx('div', { style: { fontSize: 11.5 }, children: d.judge?.consulted ? `${outcome}${d.judge.reason ? ` — ${d.judge.reason}` : ''}` : 'Not consulted' })], d.judge?.reason, "Copy the judge's reason"),
     part('What it was for', [
       jsx('div', { style: { fontSize: 11.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }, children: d.request?.text || 'Not recorded' }),
       note(d.request?.source === 'conversation' ? 'First line of your message in the linked conversation' : 'Latest user text the proxy saw · may include harness text'),
-    ]),
+    ], d.request?.text, 'Copy the request text'),
     part('Conversation', [
       jsx('div', { style: { fontSize: 11.5 }, children: conv
         ? `${conv.title || 'Untitled session'} · ${displayTime(conv.time)} · ${conv.status ? `Hermes recorded: ${STATUS_WORD[conv.status] || conv.status}` : 'outcome not recorded'}`
         : 'No Hermes call with the same tool and arguments was found near that time.' }),
       note(conv ? 'Linked by tool, time and identical arguments' : 'It may be a model request Hermes never ran, or from before Hermes kept these records.'),
-    ]),
+    ], conv?.session_id, 'Copy the session id'),
   ] });
 }
 function findingMeta(item, now) {
   return [item.tool, item.matched ? (item.session_title || 'matched conversation') : null, relativeTime(item.time, now),
     item.conflict ? 'review conflict' : null, item.follow_up ? 'follow-up' : null].filter(Boolean).join(' · ');
 }
+// Copy through the SDK's CopyButton (Hermes's clipboard path: Electron IPC first); text stays selectable too.
+function sdkCopyButton() {
+  if (typeof sdkAll === 'object' && sdkAll && typeof sdkAll.CopyButton === 'function') return sdkAll.CopyButton;
+  return typeof CopyButton === 'function' ? CopyButton : null;  // sandboxed renders provide it directly
+}
+function copyIcon(text, label) {
+  const Copy = sdkCopyButton();
+  return typeof text === 'string' && text && Copy
+    ? jsx('span', { style: { flexShrink: 0, display: 'inline-flex' }, children: jsx(Copy, { appearance: 'icon', text, label }) }) : null;
+}
 function targetBox(text) {
-  return typeof text === 'string' && text ? jsx('div', { title: text, style: { ...mono, fontSize: 11, padding: '5px 8px', borderRadius: 5, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
-    background: 'color-mix(in srgb, var(--ui-text-primary) 4%, transparent)', border: `1px solid ${hairline}` }, children: text }) : null;
+  return typeof text === 'string' && text ? jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 4, borderRadius: 5, minWidth: 0,
+    background: 'color-mix(in srgb, var(--ui-text-primary) 4%, transparent)', border: `1px solid ${hairline}` }, children: [
+      jsx('div', { title: text, style: { ...mono, fontSize: 11, padding: '5px 8px', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', flex: '1 1 auto', minWidth: 0 }, children: text }),
+      copyIcon(text, 'Copy command preview'),
+    ] }) : null;
 }
 function findingRow(item, ui) {
   return jsxs('button', { type: 'button', key: item.id, 'aria-expanded': false, 'aria-label': `${item.title}, ${item.tag}. Show finding`, onClick: () => ui.setExpanded(item.id),
