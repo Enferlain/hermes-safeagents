@@ -1,4 +1,4 @@
-import { Button, Tip, Codicon, ScrollArea, host, useQuery, useValue } from '@hermes/plugin-sdk';
+import { Button, Tip, Codicon, ScrollArea, Popover, PopoverContent, PopoverTrigger, host, useQuery, useValue } from '@hermes/plugin-sdk';
 import { jsx, jsxs } from 'react/jsx-runtime';
 import { useState, useRef, useEffect } from 'react';
 
@@ -293,23 +293,28 @@ function SecurityPane({ ctx }) {
   // reliably; raw overflowY on a height:100% wrapper produced stuck/missing
   // scrollbars, and no scroll container left the scrollbar unpainted).
   const [tab, setTab] = useState(paneTab);
-  const [width, setWidth] = useState(null);
+  const [size, setSize] = useState(null);
   const root = useRef(null);
   // Layout follows the pane's own width (docks resize freely). Without a
   // ResizeObserver (sandboxed render contexts) the narrow layout is used.
   useEffect(() => {
     const node = root.current;
     if (!visible || !node || typeof ResizeObserver !== 'function') return;
-    const observer = new ResizeObserver(entries => setWidth(Math.round(entries[0]?.contentRect?.width || 0) || null));
+    const observer = new ResizeObserver(entries => { const next = paneSize(entries[0], node); if (next) setSize(next); });
     observer.observe(node);
     return () => observer.disconnect();
   }, [visible]);
   const choose = value => { setPaneTab(value); setTab(paneTab); };
-  return visible ? jsxs('div', { ref: root, 'data-pane-root': true, style: { height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '0 12px 12px', boxSizing: 'border-box', color: 'var(--ui-text-primary)', fontSize: 12 },
+  const form = formFor(size?.width, size?.height);
+  // Rail, strip and tiny forms are too small for tabs or the detailed panel: they always show the
+  // compact overview (the chosen tab is kept for when the pane grows again).
+  const compact = COMPACT_FORMS.has(form);
+  return visible ? jsxs('div', { ref: root, 'data-pane-root': true, 'data-form': form, style: { height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', padding: compact ? (form === 'strip' ? '0 10px' : '6px 4px') : '0 12px 12px', boxSizing: 'border-box', color: 'var(--ui-text-primary)', fontSize: 12 },
     children: [
-      paneTabs(tab, choose),
-      jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: tab === 'overview'
-        ? jsx(SecurityOverview, { ctx, scope, status, layout: layoutFor(width), openDetails: () => choose('details') }, JSON.stringify(scope))
+      compact ? null : paneTabs(tab, choose),
+      compact ? jsx(SecurityOverview, { ctx, scope, status, layout: form, width: size?.width, openDetails: null }, JSON.stringify(scope))
+      : jsx(ScrollArea, { style: { flex: '1 1 0', minHeight: 0 }, children: tab === 'overview'
+        ? jsx(SecurityOverview, { ctx, scope, status, layout: form, width: size?.width, openDetails: () => choose('details') }, JSON.stringify(scope))
         : jsx(SecurityPanel, { ctx, scope, status }, JSON.stringify(scope)) }),
     ],
   }) : null;
@@ -317,6 +322,24 @@ function SecurityPane({ ctx }) {
 // The chosen tab survives closing and reopening the pane (module state, not stored anywhere).
 let paneTab = 'overview';
 function setPaneTab(value) { if (value === 'overview' || value === 'details') paneTab = value; }
+// Hermes lets a pane shrink to 80 px either way (MIN_PANE_PX); plugins can raise only the width floor.
+// Below these sizes the pane switches to an icon rail (thin), a one-row strip (short) or both (tiny).
+const RAIL_BELOW_PX = 150;
+const STRIP_BELOW_PX = 190;
+const COMPACT_FORMS = new Set(['rail', 'strip', 'tiny']);
+// The pane's OUTER size: padding changes with the form, so measuring inside it would let the
+// chosen form change the measurement and flip back and forth at a threshold.
+function paneSize(entry, node) {
+  const box = Array.isArray(entry?.borderBoxSize) ? entry.borderBoxSize[0] : entry?.borderBoxSize;
+  if (box && Number.isFinite(box.inlineSize) && Number.isFinite(box.blockSize)) return { width: Math.round(box.inlineSize), height: Math.round(box.blockSize) };
+  const rect = node?.getBoundingClientRect?.();
+  return rect ? { width: Math.round(rect.width), height: Math.round(rect.height) } : null;
+}
+function formFor(width, height) {
+  const thin = Number.isFinite(width) && width > 0 && width < RAIL_BELOW_PX;
+  const short = Number.isFinite(height) && height > 0 && height < STRIP_BELOW_PX;
+  return thin && short ? 'tiny' : thin ? 'rail' : short ? 'strip' : layoutFor(width);
+}
 function layoutFor(width) {
   return !Number.isFinite(width) || width < 420 ? 'narrow' : width < 860 ? 'medium' : 'wide';
 }
@@ -738,7 +761,7 @@ export default {
   register(ctx) {
     let closePane = null;
     const openPane = () => {
-      closePane = host.openWorkspace(ID, { title: 'Security', dock: securityDock(), minWidth: '240px',
+      closePane = host.openWorkspace(ID, { title: 'Security', dock: securityDock(), minWidth: '80px',
         render: () => jsx(SecurityPane, { ctx }), onClose: () => { closePane = null; },
       });
     };
@@ -837,7 +860,7 @@ function pill(text, tone = 'warn') {
 }
 const STATUS_WORD = { completed: 'done', error: 'error', blocked: 'blocked by Hermes', cancelled: 'cancelled', proposed: 'proposed', started: 'running' };
 
-function SecurityOverview({ ctx, scope, status, layout, openDetails }) {
+function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
   const overview = useResource(ctx, scope, 'overview', `/overview?session_id=${encodeURIComponent(scope[2] || '')}`);
   const [expanded, setExpanded] = useState(null);
   const [busy, setBusyState] = useState(null);
@@ -896,6 +919,12 @@ function SecurityOverview({ ctx, scope, status, layout, openDetails }) {
   const label = (item, value) => act(item, 'label', { path: '/label', body: { id: item.id, value } });
   const follow = item => act(item, 'follow-up', { path: '/follow-up', body: { id: item.id, open: !item.follow_up } });
 
+  if (COMPACT_FORMS.has(layout)) {
+    const coverage = reason ? { text: 'Not covered', icon: 'eye-closed', tone: 'warn' } : !data ? COVERAGE.unknown : stale ? COVERAGE.unknown : COVERAGE[data.state];
+    const why = reason || (overview.error && !data ? `Overview unavailable: ${overview.error.message || overview.error}` : !data ? 'Loading overview…' : stale ? 'Overview is stale or its clock is off.' : data.reason);
+    return compactView(layout, { coverage, reason: why, data: reason ? null : data, stale, width,
+      ui: { expanded, setExpanded, label, follow, canLabel, canFollow, errors, now, openDetails: null } });
+  }
   if (reason) return jsxs('section', { 'aria-label': 'Security overview', children: [
     statusHeader({ text: 'Not covered', icon: 'eye-closed', tone: 'warn' }, reason, null),
   ] });
@@ -970,7 +999,7 @@ function headline(data, layout) {
       jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: text }),
     ] })) });
 }
-function dayStrip(today) {
+function dayStrip(today, bare = false) {
   const calls = hourly(today?.rolling_24h?.hourly_calls, n => Number.isInteger(n) && n >= 0);
   const marks = hourly(today?.rolling_24h?.hours_with_findings, v => typeof v === 'boolean');
   if (!calls) return jsx('div', { style: { fontSize: 11, color: TONE.off }, children: 'Hourly activity unknown' });
@@ -979,7 +1008,7 @@ function dayStrip(today) {
     jsx('div', { role: 'img', 'aria-label': `Tool calls per hour, last 24 hours: ${calls.reduce((a, b) => a + b, 0)} in total${marks?.some(Boolean) ? ', with findings in some hours' : ''}`, style: { display: 'flex', alignItems: 'flex-end', gap: 2, height: 24 }, children: calls.map((n, i) =>
       jsx('span', { key: i, title: `${n} call${n === 1 ? '' : 's'}${marks?.[i] ? ' · findings this hour' : ''}`, style: { flex: 1, borderRadius: 1, height: Math.max(2, Math.round(24 * n / top)),
         background: marks?.[i] ? TONE.warn : n ? 'color-mix(in srgb, var(--ui-accent) 45%, transparent)' : hairline } })) }),
-    jsxs('div', { 'aria-hidden': true, style: { display: 'flex', justifyContent: 'space-between', fontSize: 10, color: TONE.off, marginTop: 2 }, children: [jsx('span', { children: '24h ago' }), jsx('span', { children: 'now' })] }),
+    bare ? null : jsxs('div', { 'aria-hidden': true, style: { display: 'flex', justifyContent: 'space-between', fontSize: 10, color: TONE.off, marginTop: 2 }, children: [jsx('span', { children: '24h ago' }), jsx('span', { children: 'now' })] }),
   ] });
 }
 function needsYou(needs, layout, ui) {
@@ -988,7 +1017,7 @@ function needsYou(needs, layout, ui) {
   if (needs.count === null) return jsxs('div', { 'aria-label': 'Needs you', children: [head,
     jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: 'Review records are unavailable, so open findings are unknown.' })] });
   if (!items.length) return jsxs('div', { 'aria-label': 'Needs you', children: [head,
-    jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: needs.count === 0 ? 'Nothing needs you.' : 'Open findings could not be listed; see Details.' })] });
+    jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: needs.count === 0 ? 'Nothing needs you.' : `Open findings could not be listed${ui.openDetails ? '; see Details' : ''}.` })] });
   const cards = layout === 'wide' ? items.slice(0, 4) : [];
   const open = items.some(item => item.id === ui.expanded) ? ui.expanded : layout === 'wide' ? null : items[0].id;
   const rest = items.filter(item => !cards.includes(item));
@@ -996,7 +1025,9 @@ function needsYou(needs, layout, ui) {
     head,
     cards.length ? jsx('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, marginBottom: rest.length ? 8 : 0 }, children: cards.map(item => findingCard(item, ui)) }) : null,
     ...rest.map(item => item.id === open ? findingCard(item, ui) : findingRow(item, ui)),
-    !needs.complete && needs.count > items.length ? jsx('button', { type: 'button', onClick: ui.openDetails, style: linkButton, children: `Showing ${items.length} of ${needs.count} · open Details` }) : null,
+    !needs.complete && needs.count > items.length ? (ui.openDetails
+      ? jsx('button', { type: 'button', onClick: ui.openDetails, style: linkButton, children: `Showing ${items.length} of ${needs.count} · open Details` })
+      : jsx('div', { style: { fontSize: 11, color: TONE.muted, padding: '4px 0' }, children: `Showing ${items.length} of ${needs.count} · widen the pane for Details` })) : null,
   ] });
 }
 function findingMeta(item, now) {
@@ -1070,4 +1101,77 @@ function turns(activity, layout, now) {
       turn.calls.length > CALLS_PER_TURN ? jsx('div', { style: { fontSize: 10.5, color: TONE.off, paddingLeft: 8 }, children: `+${turn.calls.length - CALLS_PER_TURN} earlier in this turn` }) : null,
     ] })),
   ] });
+}
+
+// ---- Compact forms: rail (thin), strip (short), tiny (both) -------------------------------------
+// Icons and numbers only; every word moves into a tooltip, and open findings open in a popover
+// with the same guarded cards as the full overview.
+function coverageIcon(coverage, reason, size = 16) {
+  return jsx(Tip, { label: [coverage.text, 'log-only', reason].filter(Boolean).join(' · '), children:
+    jsx('span', { role: 'img', tabIndex: 0, 'aria-label': `Coverage: ${coverage.text}${reason ? `. ${reason}` : ''}`, style: { display: 'inline-flex', color: TONE[coverage.tone], flexShrink: 0 }, children: jsx(Codicon, { name: coverage.icon, size, 'aria-hidden': true }) }) });
+}
+function needsBadge(needs, ui, wordy, stale = false) {
+  const count = stale ? null : needs?.count;
+  if (!Number.isInteger(count)) return jsx(Tip, { label: stale ? 'Open findings unknown: the overview is stale' : 'Open findings unknown: review records unavailable', children:
+    jsx('span', { role: 'img', tabIndex: 0, 'aria-label': 'Open findings: unknown', style: { color: TONE.off, fontWeight: 600 }, children: '—' }) });
+  if (count === 0) return jsx(Tip, { label: 'Nothing needs you', children:
+    jsx('span', { role: 'img', tabIndex: 0, 'aria-label': 'Nothing needs you', style: { display: 'inline-flex', color: TONE.ok }, children: jsx(Codicon, { name: 'check', size: 14, 'aria-hidden': true }) }) });
+  const text = wordy ? `${count} need${count === 1 ? 's' : ''} you` : String(count);
+  return jsxs(Popover, { children: [
+    jsx(Tip, { label: `${count} finding${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} you · click to review`, children: jsx(PopoverTrigger, { asChild: true, children:
+      jsx('button', { type: 'button', 'aria-label': `${count} finding${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} you`, 'data-needs-badge': true,
+        style: { font: 'inherit', fontSize: 11, fontWeight: 700, cursor: 'pointer', borderRadius: 999, minWidth: 24, height: 24, padding: '0 7px', flexShrink: 0, whiteSpace: 'nowrap',
+          color: '#1b1300', background: TONE.warn, border: 0 }, children: text }) }) }),
+    jsx(PopoverContent, { align: 'end', side: 'bottom', style: { width: 300, maxHeight: 440, overflowY: 'auto', padding: 10, fontSize: 12 }, children:
+      needsYou(needs, 'narrow', ui) }),
+  ] });
+}
+function compactNumber(value, text, tone, tip) {
+  return jsx(Tip, { label: tip, children: jsxs('span', { role: 'img', tabIndex: 0, 'aria-label': `${text}: ${Number.isInteger(value) ? value : 'unknown'}`, style: { display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.1 }, children: [
+    jsx('span', { style: { fontSize: 13, fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: tone ? TONE[tone] : 'inherit' }, children: shown(value) }),
+    jsx('span', { style: { fontSize: 9, color: TONE.off }, children: text }),
+  ] }) });
+}
+function railStrip(today) {
+  const calls = hourly(today?.rolling_24h?.hourly_calls, n => Number.isInteger(n) && n >= 0);
+  if (!calls) return null;
+  const marks = hourly(today?.rolling_24h?.hours_with_findings, v => typeof v === 'boolean');
+  const top = Math.max(1, ...calls);
+  // Newest hour at the bottom, like a log.
+  return jsx(Tip, { label: `Tool calls per hour, last 24 hours (newest at the bottom): ${calls.reduce((a, b) => a + b, 0)}`, children:
+    jsx('div', { role: 'img', tabIndex: 0, 'aria-label': 'Tool calls per hour, last 24 hours', style: { display: 'flex', flexDirection: 'column', gap: 1, width: 40 }, children: calls.map((n, i) =>
+      jsx('span', { key: i, style: { height: 3, borderRadius: 1, width: Math.max(3, Math.round(40 * n / top)), background: marks?.[i] ? TONE.warn : n ? 'color-mix(in srgb, var(--ui-accent) 55%, transparent)' : hairline } })) }) });
+}
+function compactView(form, { coverage, reason, data, stale, width, ui }) {
+  const layers = data ? (stale ? data.layers.map(l => ({ ...l, state: l.state === 'off' ? 'off' : 'unknown' })) : data.layers) : [];
+  const today = data && !stale ? data.today : null;
+  const block = today?.block_level;
+  const layerText = layers.map(layer => `${layer.label}: ${LAYER_WORD[layer.state]}`).join(' · ');
+  const dotList = vertical => layers.length ? jsx(Tip, { label: layerText, children: jsx('span', { role: 'img', tabIndex: 0, 'aria-label': `Protection layers. ${layerText}`,
+    style: { display: 'inline-flex', flexDirection: vertical ? 'column' : 'row', gap: 3, flexShrink: 0, padding: 1 }, children: layers.map(layer => jsx('span', { key: layer.id, style: { display: 'inline-flex' }, children: dot(LAYER_TONE[layer.state]) })) }) }) : null;
+  const section = (style, children) => jsxs('section', { 'aria-label': 'Security overview', 'data-layout': form, style: { minWidth: 0, minHeight: 0, overflow: 'hidden', ...style }, children });
+  if (form === 'tiny') return section({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', alignContent: 'center', gap: 6, height: '100%' },
+    [coverageIcon(coverage, reason), data ? needsBadge(data.needs_you, ui, false, stale) : null]);
+  if (form === 'rail') return section({ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, height: '100%', paddingTop: 4 }, [
+    coverageIcon(coverage, reason, 18),
+    data ? needsBadge(data.needs_you, ui, false, stale) : null,
+    today ? compactNumber(today.calls, 'calls', null, 'Hermes tool calls since local midnight') : null,
+    Number.isInteger(block) && block > 0 ? compactNumber(block, 'block', 'bad', 'Scored block-level today. While monitoring only observes, nothing is stopped.') : null,
+    dotList(true),
+    railStrip(today),
+  ]);
+  // strip: one row; words appear as width allows.
+  const w = Number.isFinite(width) ? width : 0;
+  return section({ display: 'flex', alignItems: 'center', gap: 12, height: '100%' }, [
+    jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }, children: [
+      coverageIcon(coverage, reason),
+      w >= 300 ? jsx('span', { style: { fontWeight: 600, color: TONE[coverage.tone], whiteSpace: 'nowrap' }, children: coverage.text }) : null,
+    ] }),
+    data ? needsBadge(data.needs_you, ui, w >= 260, stale) : null,
+    today && w >= 230 ? jsx(Tip, { label: 'Hermes tool calls since local midnight', children: jsxs('span', { tabIndex: 0, 'aria-label': `calls today: ${Number.isInteger(today.calls) ? today.calls : 'unknown'}`, style: { whiteSpace: 'nowrap', flexShrink: 0 }, children: [
+      jsx('strong', { style: { fontVariantNumeric: 'tabular-nums' }, children: shown(today.calls) }), jsx('span', { style: { color: TONE.muted }, children: ' calls' })] }) }) : null,
+    Number.isInteger(block) && block > 0 && w >= 360 ? jsx('span', { style: { whiteSpace: 'nowrap', color: TONE.bad, flexShrink: 0 }, title: 'Scored block-level today; nothing is stopped while observing', children: `${block} block-level` }) : null,
+    w >= 420 ? dotList(false) : null,
+    today && w >= 520 ? jsx('div', { style: { flex: 1, minWidth: 80 }, children: dayStrip(today, true) }) : null,
+  ]);
 }

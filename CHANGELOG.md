@@ -6,6 +6,12 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Pane compact forms (OpenSpec `pane-compact-forms`; hermes-safeagents-5k9): an icon rail when the pane is thin, a one-row strip when it is short (for example docked under LLM Usage), and a tiny form when both apply.
+  - Words move into tooltips.
+  - Findings open in a popover with the same guarded labels.
+  - The pane now requests Hermes's own 80 px minimum width instead of 240 px.
+  - Source only.
+
 - Pane Overview tab (OpenSpec `pane-overview-ui`; hermes-safeagents-5k9): the pane now opens on an at-a-glance view drawn from `GET /overview`.
   - Coverage, headline numbers, a 24-hour strip, open findings as cards with post-hoc labels, this conversation's turns and the protection layers.
   - The layout adapts to the pane's width, using theme colours.

@@ -1940,3 +1940,87 @@ test('future-dated or stale overviews show unknown coverage and unknown layers',
     assert.doesNotMatch(text, /\brunning\b/, 'no stale green layer states');
   }
 });
+
+// ---- Compact forms ----------------------------------------------------------------------------
+const inContext = (c, code) => vm.runInContext(code, c);
+function compact(form, overview = overviewFixture(), extra = {}) {
+  const h = overviewHarness(overview);
+  h.draw();
+  const ui = { expanded: null, setExpanded: () => {}, label: () => {}, follow: () => {}, canLabel: () => true, canFollow: () => true, errors: {}, now: Date.now(), openDetails: null };
+  const coverage = inContext(h.c, 'COVERAGE')[overview.state];
+  return { h, tree: h.c.compactView(form, { coverage, reason: overview.reason, data: overview, stale: false, width: 700, ui, ...extra }) };
+}
+const labels = (h, tree) => h.nodes(tree).map(n => n.props?.['aria-label']).filter(Boolean);
+
+test('pane form follows both axes: rail when thin, strip when short, tiny when both', () => {
+  const c = load();
+  assert.equal(c.formFor(100, 600), 'rail');
+  assert.equal(c.formFor(149, 600), 'rail');
+  assert.equal(c.formFor(150, 600), 'narrow');
+  assert.equal(c.formFor(600, 120), 'strip');
+  assert.equal(c.formFor(600, 190), 'medium');
+  assert.equal(c.formFor(100, 60), 'tiny');
+  assert.equal(c.formFor(null, null), 'narrow', 'unmeasured panes keep the full narrow layout');
+  assert.equal(c.formFor(0, 0), 'narrow');
+});
+
+test('the pane asks Hermes only for its 80 px floor so the rail is reachable', () => {
+  const h = harness();
+  let options; const open = h.host.openWorkspace;
+  h.host.openWorkspace = (id, o) => { options = o; return open(id, o); };
+  h.c.plugin.register(h.ctx);
+  assert.equal(options.minWidth, '80px');
+});
+
+test('rail shows coverage, the open count and layers as icons and numbers, without sentences or tabs', () => {
+  const { h, tree } = compact('rail');
+  const names = labels(h, tree);
+  assert.ok(names.includes('Coverage: Watching'));
+  assert.ok(names.includes('1 finding needs you'));
+  assert.ok(names.includes('calls: 7'));
+  assert.ok(names.some(n => n.startsWith('Protection layers. Guard · SafeAgents: running')));
+  assert.equal(h.nodes(tree).some(n => n.props?.role === 'tablist'), false);
+  const popover = h.nodes(tree).find(n => n.type === 'PopoverContent');
+  assert.ok(h.nodes(popover).some(n => n.props?.['aria-label'] === 'Finding: Unfamiliar network host'), 'popover holds the guarded finding card');
+});
+
+test('compact forms keep the honesty rules: partial coverage, unknown counts, stale layers', () => {
+  const partial = compact('rail', overviewFixture({ state: 'partly_watching', reason: 'identity unverified' }));
+  assert.ok(labels(partial.h, partial.tree).includes('Coverage: Partly watching. identity unverified'));
+  const unknown = compact('strip', overviewFixture({ today: null, needs_you: { count: null, complete: false, scope: null, items: [] } }));
+  assert.ok(labels(unknown.h, unknown.tree).includes('Open findings: unknown'));
+  assert.equal(unknown.h.nodes(unknown.tree).some(n => n.type === 'PopoverContent'), false);
+  const quiet = compact('tiny', overviewFixture({ needs_you: { count: 0, complete: true, scope: null, items: [] } }));
+  assert.ok(labels(quiet.h, quiet.tree).includes('Nothing needs you'));
+  const stale = compact('rail', overviewFixture(), { stale: true, coverage: inContext(load(), 'COVERAGE').unknown });
+  const names = labels(stale.h, stale.tree);
+  assert.ok(names.includes('Coverage: Coverage unknown'));
+  assert.ok(names.some(n => /Guard · SafeAgents: unknown/.test(n)), 'stale layers read unknown');
+  assert.ok(names.includes('Open findings: unknown'), 'stale overview does not vouch for the open count');
+  assert.equal(stale.h.nodes(stale.tree).some(n => n.type === 'PopoverContent'), false);
+  assert.equal(names.some(n => /^calls/.test(n)), false, 'stale counts are hidden');
+});
+
+test('strip adds words only as width allows', () => {
+  const narrow = compact('strip', overviewFixture(), { width: 200 });
+  assert.ok(labels(narrow.h, narrow.tree).includes('1 finding needs you'));
+  assert.doesNotMatch(visibleText(narrow.tree), /Watching|calls/);
+  const wide = compact('strip', overviewFixture(), { width: 700 });
+  assert.match(visibleText(wide.tree), /Watching/);
+  assert.match(visibleText(wide.tree), /1 needs you/);
+  assert.match(visibleText(wide.tree), /7\s+calls/);
+});
+
+test('pane size is the outer box, so form padding cannot flip the form at a threshold', () => {
+  const c = load();
+  assert.deepEqual(JSON.parse(JSON.stringify(c.paneSize({ borderBoxSize: [{ inlineSize: 165.4, blockSize: 195 }], contentRect: { width: 141, height: 183 } }))), { width: 165, height: 195 });
+  assert.deepEqual(JSON.parse(JSON.stringify(c.paneSize({ contentRect: { width: 1, height: 1 } }, { getBoundingClientRect: () => ({ width: 165, height: 195 }) }))), { width: 165, height: 195 });
+  assert.equal(c.paneSize(undefined, null), null);
+});
+
+test('a truncated findings list says so in the compact popover', () => {
+  const items = overviewFixture().needs_you.items;
+  const { h, tree } = compact('rail', overviewFixture({ needs_you: { count: 5, complete: false, scope: null, items } }));
+  const popover = h.nodes(tree).find(n => n.type === 'PopoverContent');
+  assert.match(visibleText(popover), /Showing 1 of 5 · widen the pane for Details/);
+});

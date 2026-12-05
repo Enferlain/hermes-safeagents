@@ -176,3 +176,10 @@ Layout follows the pane's width: narrow below 420 px, two columns below 860 px, 
 The rules that keep it honest:
 - **Wording:** "Watching" appears only for verified coverage, while the data is under a minute old. Unknown counts show "—". The headline says "block-level", because nothing is stopped while monitoring only observes.
 - **Labels:** Expected, Unwanted and the follow-up toggle are post-hoc annotations. They are enabled only while the live status lists the finding as open, in healthy, fresh review records.
+
+**Compact forms (pane-compact-forms).** Hermes lets a pane shrink to 80 px on either axis, and the pane follows:
+- **Rail**, under 150 px wide: icons and numbers in a column.
+- **Strip**, under 190 px tall, for example docked under LLM Usage: one row that adds words as width allows.
+- **Tiny**, when both apply: the coverage icon and the needs-you badge.
+
+Hover any icon for its words. Click the amber badge to review findings in a popover, with the same guarded labels as the full view.
