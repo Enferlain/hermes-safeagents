@@ -342,7 +342,7 @@ class ContextTests(unittest.TestCase):
 
     def test_request_line_skips_wire_text(self):
         self.assertEqual(ctx.request_line('\n  Fix the build\nmore'), 'Fix the build')
-        for text in ('[CONTEXT COMPACTION] x', '<memory>x</memory>', None, ''):
+        for text in ('[CONTEXT COMPACTION] x', '[STILL IN PROGRESS — this is the active request, restated] x', '<memory>x</memory>', None, ''):
             self.assertIsNone(ctx.request_line(text))
 
     def test_missing_database_gives_empty_context(self):

@@ -46,7 +46,8 @@ GENERIC = ('command', 'cmd', 'path', 'file_path', 'url', 'query', 'pattern', 'co
 # a credential flag hides the value that follows it, with or without '='.
 PEM = re.compile(r'-----BEGIN[^\n]*', re.S)
 FLAG_VALUE = re.compile(r'(?i)(?<!\S)(--?(?:[a-z]+-)?(?:password|passwd|pass|pwd|token|secret|api-?key|auth)(?:=|\s+))(\S+)')
-NOT_TYPED = re.compile(r'^\s*(\[CONTEXT COMPACTION|<memory|<system|\[SYSTEM|\[Background|\[Note:|\[IMPORTANT)', re.I)
+# Includes Hermes's compaction restatement of an unfinished request (session_rules.turns, #100818).
+NOT_TYPED = re.compile(r'^\s*(\[CONTEXT COMPACTION|\[STILL IN PROGRESS|<memory|<system|\[SYSTEM|\[Background|\[Note:|\[IMPORTANT)', re.I)
 
 
 def _short(text, limit):
