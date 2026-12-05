@@ -6,6 +6,12 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- One counting window and sideways findings (OpenSpec `pane-numbers-carousel`):
+  - `today.verdicts` since midnight;
+  - a Details **Today** summary that matches the Overview headline;
+  - a wide Needs you row that scrolls sideways;
+  - Details finding cards and compact activity rows.
+
 - Details tab and wide layout per mockups 4 and 8 (OpenSpec `pane-details-wide`):
   - **Details:** a summary (layers card, verdict bars, Replay row, audit tiles) with one diagnostics fold, and findings and activity below.
   - **Wide Overview:** needs-you beside today's sessions (with call strips), and a full-width live table.

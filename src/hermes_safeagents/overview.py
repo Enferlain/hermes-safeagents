@@ -222,6 +222,10 @@ def today(events, now, sources):
         if journal else None,
         'rolling_24h': {'hourly_calls': hourly if native else None,
                         'hours_with_findings': finding_hours if journal else None},
+        # Every SafeAgents verdict since midnight (same records as findings and block_level, so the
+        # headline block-level count always equals verdicts.blocked). Reviewed = their sum.
+        'verdicts': {name: sum(e['time'] >= midnight and e.get('verdict') == name for e in findings)
+                     for name in ('passed', 'suspicious', 'flagged', 'blocked')} if journal else None,
     }
 
 

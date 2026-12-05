@@ -139,6 +139,11 @@ class CountTests(unittest.TestCase):
                       finding('suspicious', at=now - 45 * 60)]
             result = ov.today(events, now, {})
             self.assertEqual((result['calls'], result['findings'], result['block_level']), (1, 1, 1))
+            self.assertEqual(result['verdicts'], {'passed': 0, 'suspicious': 0, 'flagged': 0, 'blocked': 1})
+            self.assertEqual(result['verdicts']['blocked'], result['block_level'], 'one source for both numbers')
+            mixed = ov.today(events + [finding('passed', at=now - 60), finding('flagged', at=now - 120),
+                                       finding('suspicious', at=now - 25 * 60), finding('flagged', at=now - 31 * 60)], now, {})
+            self.assertEqual(mixed['verdicts'], {'passed': 1, 'suspicious': 1, 'flagged': 1, 'blocked': 1}, 'before midnight excluded')
             self.assertEqual(result['tz_offset_s'], 3600)
             self.assertEqual(result['since'], now - 30 * 60)
         finally:
@@ -240,6 +245,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIn(built['state'], ('watching', 'partly_watching', 'not_watching', 'unknown'))
         self.assertEqual(built['activity']['calls'], 1)
         self.assertIsNone(built['today']['findings'])  # no journal: unknown, not zero
+        self.assertIsNone(built['today']['verdicts'])
         self.assertEqual(built['today']['rolling_24h']['hourly_calls'][23], 1)
         from fastapi import FastAPI
         from fastapi.testclient import TestClient

@@ -197,3 +197,13 @@ A finding is pinned to a call only when the tool matches, Hermes dispatched the 
 **Details tab and wide layout (pane-details-wide).**
 - **Details** opens on a summary: protection layers, verdicts for the current managed run, Replay, and audit tiles. Health groups, raw diagnostics and the Guard and Judge evidence are under **Diagnostics & exact wording**. Findings, follow-ups and activity, with all-session filters and raw inspection, follow below.
 - **The wide Overview** shows a headline band, then Needs you beside Sessions today (each session card has a strip of its newest calls), then a full-width table of this conversation's calls.
+
+**Numbers and windows (pane-numbers-carousel).**
+- **Everyday numbers count since local midnight:** the Overview headline, and Details' **Today** tiles and verdict bars. Both read the same records, so "block-level" and BLOCK always match.
+- **Units:**
+  - tool calls are what Hermes ran;
+  - "SafeAgents verdicts" counts every model tool request SafeAgents scored, so it can exceed tool calls;
+  - findings are WARN, FLAG and BLOCK;
+  - "need you" counts open findings from any day.
+- **Other windows are labelled:** current-run Guard and Judge totals sit in the diagnostics fold, and the evaluation tiles are stored history.
+- **Wide panes** show open findings in one row that scrolls sideways (swipe, Shift+wheel or the arrows).
