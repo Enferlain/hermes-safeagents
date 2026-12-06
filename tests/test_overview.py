@@ -30,7 +30,7 @@ def status(state='observing', provider='safeagents-glm', components=None, attent
                 {'id': 'proxy_glm', 'label': 'GLM proxy', 'healthy': True, 'detail': 'ok'},
                 {'id': 'proxy_local', 'label': 'Local proxy', 'healthy': False, 'detail': 'Unavailable.'}],
             'monitoring': monitoring or {'state': 'verified', 'identity': 'verified', 'detail': 'Verified run.'},
-            'judge': {'state': 'available', 'model': {'label': 'D3 Lite'}, 'detail': 'ok'},
+            'judge': {'state': 'available', 'model': {'id': 'lite', 'label': 'D3 Lite'}, 'detail': 'ok'},
             'enforcement': {'state': 'not_enabled', 'detail': 'Observation only; no live blocking.'},
             'attention': attention if attention is not None else {'healthy': True, 'scope': 'stored_history',
                                                                   'needs_review': 0, 'events': []}}
@@ -97,11 +97,32 @@ class CoverageTests(unittest.TestCase):
 
     def test_layers(self):
         layers = {l['id']: l for l in ov.layers(status(), {'state': 'ok', 'detail': 'fresh'})}
-        self.assertEqual(layers['guard']['state'], 'ok')
-        self.assertEqual(layers['judge']['label'], 'Judge · D3 Lite')
-        self.assertEqual((layers['evidence']['state'], layers['enforcement']['state']), ('ok', 'off'))
-        unverified = ov.layers(status(monitoring={'state': 'unverified', 'detail': 'x'}), None)
-        self.assertEqual([l['state'] for l in unverified][:3], ['unknown', 'ok', 'unknown'])
+        self.assertEqual(list(layers), ['observation', 'guard', 'judge', 'scanner', 'evidence', 'enforcement'], 'one list for both tabs')
+        self.assertEqual((layers['guard']['state'], layers['guard']['word']), ('ok', 'Verified'))
+        self.assertEqual((layers['judge']['label'], layers['judge']['word']), ('Judge', 'D3 Lite · Ready'))
+        self.assertEqual((layers['evidence']['word'], layers['enforcement']['word']), ('Recording', 'Off · log-only'))
+        self.assertEqual(layers['observation']['word'], 'Watching')
+        unverified = {l['id']: l for l in ov.layers(status(monitoring={'state': 'unverified', 'detail': 'x'}), None)}
+        self.assertEqual((unverified['guard']['state'], unverified['scanner']['word'], unverified['observation']['word']), ('unknown', 'Unknown', 'Watching'), 'coverage follows the service observation state')
+        self.assertNotIn('observing detail', json.dumps(layers), 'raw route diagnostics stay out of layers')
+
+    def test_judge_layer_names_a_model_only_when_id_and_label_agree(self):
+        word = lambda judge: {l['id']: l for l in ov.layers(dict(status(), judge=judge), None)}['judge']['word']
+        self.assertEqual(word({'state': 'available', 'model': {'id': 'qev', 'label': 'QEV'}}), 'QEV · Ready')
+        for judge in [{}, {'state': 'unknown', 'model': {'id': 'lite', 'label': 'D3 Lite'}}, {'state': 'available', 'model': None},
+                      {'state': 'available', 'model': {'label': 'QEV'}}, {'state': 'available', 'model': {'id': 'qev', 'label': 'D3 Lite'}}]:
+            self.assertEqual(word(judge), 'Unknown model', judge)
+        self.assertEqual(word({'state': 'unavailable'}), 'Unavailable')
+        self.assertEqual(word({'state': 'mismatch', 'model': {'id': 'lite', 'label': 'D3 Lite'}}), 'Unknown model · identity mismatch')
+
+    def test_findings_cover_labelled_ones_without_detail_context(self):
+        attention = {'healthy': True, 'scope': 'stored_history', 'needs_review': 1, 'follow_up_count': 0, 'follow_up_events': [],
+                     'events': [finding(label=None), dict(finding(label='authorized'), id='journal:b')]}
+        match = {'line': 3, 'before': '', 'match': 'x', 'after': '', 'context': [{'n': 3, 'text': 'x'}], 'hit': {}}
+        out = ov.finding_cards(attention, {}, matches={'journal:b': match})
+        self.assertEqual(len(out), 2, 'labelled findings get titles too')
+        self.assertNotIn('context', out['journal:b']['match'], 'cards do not carry the detail panel lines')
+        self.assertEqual(ov.needs_you(attention, {})['follow_ups'], 0)
 
     def test_evidence_state_comes_from_recorded_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -241,7 +262,7 @@ class ServiceTests(unittest.TestCase):
              'turn_id': 'S:S:1', 'tool_call_id': 'c1', 'source': 'hermes', 'origin': 'traffic', 'tool': 'read_file',
              'status': 'completed', 'execution': 'tool_returned', 'detail': 'x', 'reviewable': False}])
         built = self.service.overview('S')
-        self.assertEqual(set(built), {'observed_at', 'state', 'reason', 'layers', 'today', 'needs_you', 'activity', 'sessions_today', 'context'})
+        self.assertEqual(set(built), {'observed_at', 'state', 'reason', 'layers', 'today', 'needs_you', 'findings', 'activity', 'sessions_today', 'context'})
         self.assertIn(built['state'], ('watching', 'partly_watching', 'not_watching', 'unknown'))
         self.assertEqual(built['activity']['calls'], 1)
         self.assertIsNone(built['today']['findings'])  # no journal: unknown, not zero

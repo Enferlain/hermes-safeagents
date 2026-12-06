@@ -222,3 +222,8 @@ The conversation is found in every session by the same tool and identical argume
 - **Scanner findings:** SafeAgents does not save where the scanner matched, so the plugin re-runs the same installed checks on the saved call. It uses one short helper process in the trial environment and remembers the result per finding and SafeAgents version. This shows where today's rules match.
 - **Redaction:** a match that is itself a secret shows only as its redaction marker.
 - **Detail panel:** it shows the lines around the match.
+
+**One design (pane-one-design).**
+- **Shared data:** both tabs draw the same protection layers (observation, guard, judge, scanner, evidence, enforcement) from `/overview`, with the same words.
+- **Finding cards:** every finding, open or labelled, has the same card on both tabs. The label row offers Expected, Unwanted, **Can't tell** (not enough context) and a follow-up bookmark, and labels show at once.
+- **Details layout:** findings come as cards, activity rows as single lines, and identities, signals, scores and event IDs sit in one **Technical details** fold per item.

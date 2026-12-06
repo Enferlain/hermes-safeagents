@@ -664,7 +664,7 @@ class SecurityService:
         self._journal_index_cache = (state, index)
         return index
 
-    MATCH_HELPER_TIMEOUT_S = 10
+    MATCH_HELPER_TIMEOUT_S = 30  # a first batch can hold ~200 findings (~10 ms each); generous before backing off
     MATCH_RETRY_S = 600
 
     def _matches(self, ids):
@@ -779,8 +779,9 @@ class SecurityService:
                 self._safe_path(db_path)
                 context = dict(reader.read(db_path, identifier(session_id), [identifier(session_id)] + today_ids), enabled=True)
                 context['targets'] = self._journal_targets(reader)
-                open_ids = [e.get('id') for e in ((status.get('attention') or {}).get('events') or []) if isinstance(e, dict)][:20]
-                context['matches'] = self._matches(open_ids)
+                attention = status.get('attention') or {}
+                listed = [e.get('id') for e in list(attention.get('events') or []) + list(attention.get('follow_up_events') or []) if isinstance(e, dict)]
+                context['matches'] = self._matches(listed[:200])
             except (OSError, ValueError):
                 context = {'enabled': False}
         return overview.build(status, events, session_id=identifier(session_id), context=context,

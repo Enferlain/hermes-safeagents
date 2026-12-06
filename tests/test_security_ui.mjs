@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const file = new URL('../src/hermes_safeagents/desktop/plugin.js', import.meta.url);
 const replayModels = [{ id: 'lite', label: 'D3 Lite' }, { id: 'qev', label: 'QEV' }];
 const scoreFixture = (role, id, score, extra = {}) => ({ role, model: { ...(replayModels.find(model => model.id === id) || { id: null, label: 'Unknown model' }), model_file_sha256: 'a'.repeat(64), native_template_sha256: 'b'.repeat(64) }, score, threshold: 0.88, would_flag: null, error: false, time: 1794355200, provisional: true, ...extra });
-const replayButton = (h, tree = h.draw()) => h.nodes(tree).find(n => n.type === 'Button' && n.props.children === 'Replay pending captures');
+const replayButton = (h, tree = h.draw()) => h.nodes(tree).find(n => isButton(n, 'Replay pending captures'));
 const replaySelector = (h, tree = h.draw()) => h.nodes(tree).find(n => n.type === 'select' && n.props['aria-label'] === 'Replay model');
 function chooseReplay(h, model) {
   const selector = replaySelector(h);
@@ -59,6 +59,10 @@ test('native lifecycle updates are one call and do not claim side effects or off
   assert.equal(row.reviewable.length, 0);
 });
 
+// Button text whether children are a string or [icon, text]; buttons are plain <button>s or SDK Buttons.
+function childText(n) { const c = n?.props?.children; return typeof c === 'string' ? c : Array.isArray(c) ? c.filter(x => typeof x === 'string').join('') : undefined; }
+function isAnyButton(n) { return n?.type === 'Button' || n?.type === 'button'; }
+function isButton(n, text) { return (n?.type === 'Button' || n?.type === 'button') && childText(n) === text; }
 function harness(initialValues = {}) {
   const state = new Map(), queries = [], calls = [], effects = [], errors = {};
   let slots, cursor, visited;
@@ -105,14 +109,14 @@ function harness(initialValues = {}) {
     return tree;
   }
   function nodes(tree) { return tree == null || typeof tree !== 'object' ? [] : Array.isArray(tree) ? tree.flatMap(nodes) : [tree, ...nodes(tree.props?.children)]; }
-  const open = () => { if (values.paneVisible) return; nodes(draw()).find(n => n.type === 'Button' && n.props['aria-label'] === 'Open Security').props.onClick(); };
+  const open = () => { if (values.paneVisible) return; nodes(draw()).find(n => isAnyButton(n) && n.props['aria-label'] === 'Open Security').props.onClick(); };
   const close = () => { values.paneVisible = false; draw(); };
   return { c, ctx, calls, queries, values, data, errors, host, draw, nodes, open, close };
 }
 test('unresolved or mismatched owner disables all queries and direct mutation callbacks without REST', async () => {
   for (const owner of [null, 'default', {}, { profile: 'default' }, { connectionId: 'B', profile: 'default' }]) {
     const h = harness(); h.c.plugin.register(h.ctx);
-    const callbacks = h.nodes(h.draw()).filter(n => n.type === 'Button' && n.props.onClick && !n.props['aria-label']).map(n => n.props.onClick);
+    const callbacks = h.nodes(h.draw()).filter(n => isAnyButton(n) && n.props.onClick && !n.props['aria-label']).map(n => n.props.onClick);
     h.values.focusedSessionOwner = owner;
     h.queries.length = 0;
     const tree = h.draw();
@@ -152,7 +156,7 @@ test('missing or mismatching public projections and unsupported profiles make ze
 
 test('owner A to B with identical profile and stored session remounts raw and rejects late queries', async () => {
   const h = harness(); h.c.plugin.register(h.ctx);
-  await h.nodes(h.draw()).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(h.draw()).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   assert.match(JSON.stringify(h.draw()), /LOCAL RAW SECRET/);
   let resolve;
   h.ctx.rest = () => new Promise(done => { resolve = done; });
@@ -200,7 +204,7 @@ test('durable session A to clear to A invalidates pending queries and inspection
   let resolveQuery, resolveInspect;
   h.ctx.rest = path => new Promise(done => { if (path === '/inspect') resolveInspect = done; else resolveQuery = done; });
   const query = h.queries[0].queryFn();
-  const inspect = h.nodes(tree).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  const inspect = h.nodes(tree).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   h.values.focusedStoredSessionId = null; h.draw();
   h.values.focusedStoredSessionId = 's'; h.draw();
   resolveQuery(h.data.status); resolveInspect({ content: 'CLEARED SESSION RAW' });
@@ -218,7 +222,7 @@ test('compact shield reveals a native vertically stacked sidebar pane, not a pop
   h.close();
   const tree = h.draw();
   assert.equal(h.nodes(tree).some(n => n.type === 'Popover'), false);
-  const button = h.nodes(tree).find(n => n.type === 'Button');
+  const button = h.nodes(tree).find(n => isAnyButton(n));
   assert.equal(button.props['aria-label'], 'Open Security');
   assert.ok(button.props.style.width <= 24);
   assert.equal(h.nodes(tree).some(n => n.type === 'Codicon' && n.props.name === 'shield'), true);
@@ -229,7 +233,7 @@ test('compact shield reveals a native vertically stacked sidebar pane, not a pop
 
 test('chip tooltip uses native label and click toggles pane closed and open', () => {
   const h = harness(); h.c.plugin.register(h.ctx);
-  const chip = () => h.nodes(h.draw()).find(n => n.type === 'Button' && /^(Open|Close) Security$/.test(n.props['aria-label'] || ''));
+  const chip = () => h.nodes(h.draw()).find(n => isAnyButton(n) && /^(Open|Close) Security$/.test(n.props['aria-label'] || ''));
   assert.equal(chip().props['aria-expanded'], true);
   const tooltip = () => h.nodes(h.draw()).find(n => n.type === 'Tip').props.label;
   assert.equal(tooltip(), 'Security · Observing. Enforcement: Not enabled.');
@@ -257,7 +261,7 @@ test('native status chip opens scoped polling panel, raw capture stays local and
   assert.ok(h.queries.every(q => q.refetchInterval >= 3000));
   assert.ok(h.queries.every(q => q.queryKey.includes('default') && q.queryKey.includes('local') && q.queryKey.includes('s')));
   assert.equal(h.calls.length, 0);
-  const inspect = h.nodes(tree).find(n => n.type === 'Button' && n.props.children === 'Inspect raw capture');
+  const inspect = h.nodes(tree).find(n => isButton(n, 'Inspect raw capture'));
   await inspect.props.onClick();
   tree = h.draw();
   assert.match(JSON.stringify(tree), /LOCAL RAW SECRET/);
@@ -270,14 +274,14 @@ test('native status chip opens scoped polling panel, raw capture stays local and
   h.values.focusedStoredSessionId = 's';
   h.data.events.events[0].inspectable = false;
   tree = h.draw();
-  assert.equal(h.nodes(tree).some(n => n.type === 'Button' && n.props.children === 'Inspect raw capture'), false);
+  assert.equal(h.nodes(tree).some(n => isButton(n, 'Inspect raw capture')), false);
 });
 
 test('review buttons write labels only to reviewable captures and replay requires an explicit model', async () => {
   const h = harness(); h.c.plugin.register(h.ctx);
   h.open();
   let tree = h.draw();
-  const authorized = h.nodes(tree).find(n => n.type === 'Button' && n.props.children === 'Expected');
+  const authorized = h.nodes(tree).find(n => isButton(n, 'Expected'));
   assert.ok(authorized, 'capture review control exists');
   await authorized.props.onClick();
   assert.equal(h.calls[0].path, '/label');
@@ -313,7 +317,7 @@ test('review buttons write labels only to reviewable captures and replay require
   assert.match(JSON.stringify(tree), /Judge unavailable/);
   h.data.events.events[0].reviewable = false;
   tree = h.draw();
-  assert.equal(h.nodes(tree).some(n => n.type === 'Button' && n.props.children === 'Expected'), false);
+  assert.equal(h.nodes(tree).some(n => isButton(n, 'Expected')), false);
 });
 
 test('incompatible replay schemas fail closed with restart guidance even for retained callbacks', async () => {
@@ -441,7 +445,7 @@ test('raw is cleared on close and late inspect cannot reveal content after host 
   const h = harness(); h.c.plugin.register(h.ctx);
   h.open();
   let tree = h.draw();
-  await h.nodes(tree).find(n => n.type === 'Button' && n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(tree).find(n => isButton(n, 'Inspect raw capture')).props.onClick();
   tree = h.draw();
   assert.match(JSON.stringify(tree), /LOCAL RAW SECRET/);
   h.close();
@@ -451,7 +455,7 @@ test('raw is cleared on close and late inspect cannot reveal content after host 
   assert.doesNotMatch(JSON.stringify(tree), /LOCAL RAW SECRET/);
   let resolve;
   h.ctx.rest = () => new Promise(done => { resolve = done; });
-  const inspect = h.nodes(tree).find(n => n.type === 'Button' && n.props.children === 'Inspect raw capture').props.onClick();
+  const inspect = h.nodes(tree).find(n => isButton(n, 'Inspect raw capture')).props.onClick();
   h.values.profile = 'other'; h.draw();
   resolve({ content: 'LATE PRIVATE CONTENT' }); await inspect;
   assert.doesNotMatch(JSON.stringify(h.draw()), /LATE PRIVATE CONTENT/);
@@ -491,7 +495,7 @@ test('empty activity is not confused with backend failure and action errors rema
   h.ctx.rest = async () => { throw new Error('service rejected action'); };
   chooseReplay(h, 'lite');
   for (const [button, message] of [['Expected', 'Review failed'], ['Inspect raw capture', 'Inspect failed'], ['Replay pending captures', 'Replay start failed']]) {
-    await h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === button).props.onClick();
+    await h.nodes(h.draw()).find(n => isButton(n, button)).props.onClick();
     assert.match(JSON.stringify(h.draw()), new RegExp(message));
   }
 });
@@ -518,29 +522,26 @@ function visibleText(tree) {
   return visibleText(children);
 }
 
-test('status overview uses decorative native icons and state cues without coloring disabled enforcement as active', () => {
+const sixLayers = [
+  { id: 'observation', label: 'Observation', state: 'ok', word: 'Watching', detail: 'Hermes model traffic through the SafeAgents proxy' },
+  { id: 'guard', label: 'Guard · SafeAgents', state: 'ok', word: 'Verified', detail: 'Log-only · current managed run' },
+  { id: 'judge', label: 'Judge', state: 'ok', word: 'D3 Lite · Ready', detail: 'threshold 0.88 (provisional)' },
+  { id: 'scanner', label: 'Scanner', state: 'ok', word: 'On', detail: 'atif-scan checks and plugin self-protection' },
+  { id: 'evidence', label: 'Evidence', state: 'unknown', word: 'Unknown', detail: 'No evidence recorded.' },
+  { id: 'enforcement', label: 'Enforcement', state: 'off', word: 'Off · log-only', detail: 'This pane adds no blocking path' },
+];
+test('the Details layers card draws the same layers and words as the Overview, from the backend', () => {
   const h = harness(); h.c.plugin.register(h.ctx);
-  h.data.status.judge = { state: 'available', model: { id: 'lite', label: 'D3 Lite' } };
-  const row = label => h.nodes(h.draw()).find(n => n.props['aria-label'] === label);
-  const overview = row('Status overview');
-  assert.ok(overview, 'a compact visual status group');
-  assert.match(overview.props.style.border, /var\(--ui-stroke-secondary\)/);
-  for (const [label, icon, value, color] of [
-    ['Observation status', 'eye', 'Observing', 'var(--ui-accent)'],
-    ['Enforcement status', 'shield', 'Not enabled', 'var(--ui-text-secondary)'],
-    ['Live judge', 'pulse', 'D3 Lite · Ready', 'var(--ui-green)'],
-  ]) {
-    const current = row(label);
-    assert.ok(current, label);
-    assert.ok(h.nodes(current).some(n => n.type === 'Codicon' && n.props.name === icon && n.props['aria-hidden'] === true));
-    const cue = h.nodes(current).find(n => n.props['data-state-cue'] === value);
-    assert.ok(cue, value);
-    assert.equal(cue.props.style.background, color);
-    assert.equal(cue.props['aria-hidden'], true, 'text still carries status meaning');
-    assert.ok(visibleText(current).includes(value));
-  }
+  h.data.overview = { ...overviewFixture(), layers: sixLayers };
+  const nodes = h.nodes(h.draw());
+  const card = nodes.find(n => n.props?.['aria-label'] === 'Status overview');
+  assert.ok(card, 'a compact visual status group');
+  for (const layer of sixLayers) assert.ok(h.nodes(card).some(n => n.props?.['aria-label'] === `${layer.label}: ${layer.word}`), layer.id);
+  assert.match(visibleText(card), /Hermes model traffic through the SafeAgents proxy/);
   assert.match(visibleText(h.draw()), /Observation only · Hermes handles approvals/);
-  assert.doesNotMatch(visibleText(h.draw()), /Observation is not blocking\. Permissions stay/);
+  delete h.data.overview;
+  const fallback = h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Status overview');
+  assert.match(visibleText(fallback), /Coverage\s+Layer details appear once the overview loads\s+Observing/, 'without the overview: only the status coverage word');
 });
 
 test('status summary uses quiet unboxed values with explicit observation and enforcement meanings', () => {
@@ -551,14 +552,12 @@ test('status summary uses quiet unboxed values with explicit observation and enf
   const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(openFold(tree));
   assert.ok(nodes.some(n => n.type === 'h3' && n.props.children === 'Protection layers'));
   assert.equal(nodes.some(n => n.type === 'h3' && n.props.children === 'Coverage'), false);
-  for (const value of ['Not covered', 'Not enabled', 'Unknown model']) {
-    const state = nodes.find(n => n.type === 'span' && n.props.children === value);
-    assert.ok(state, value);
-    assert.equal(state.props.style.border, undefined);
-    assert.equal(state.props.style.background, undefined);
-  }
+  const state = nodes.find(n => n.type === 'span' && n.props.children === 'Not covered');
+  assert.ok(state, 'coverage word');
+  assert.equal(state.props.style.border, undefined);
+  assert.equal(state.props.style.background, undefined);
   assert.equal(nodes.some(n => n.type === 'h2' && n.props.children === 'Security'), false, 'native pane already supplies the title');
-  for (const label of ['Observation', 'Not covered', 'Enforcement', 'Not enabled', 'Judge captures', '12', 'Verification', '3', 'Replay', '4', 'Reviews', '5', 'Proxy', 'Unavailable']) assert.ok(text.includes(label), label);
+  for (const label of ['Coverage', 'Not covered', 'Judge captures', '12', 'Verification', '3', 'Replay', '4', 'Reviews', '5', 'Proxy', 'Unavailable']) assert.ok(text.includes(label), label);
   const diagnostics = nodes.filter(n => n.type === 'details' && visibleText(n).includes('Diagnostics')).at(-1); // the inner list
   assert.ok(diagnostics, 'diagnostics are expandable');
   assert.doesNotMatch(text, /Connection refused diagnostic|Provider routing diagnostic|last-provider/);
@@ -590,16 +589,16 @@ test('activity scores retain actual QEV-live/Lite-replay identities while outcom
   assert.ok(details);
   details.props.open = true;
   const technical = h.nodes(details).find(n => n.type === 'details'
-    && [n.props.children].flat().find(child => child?.type === 'summary')?.props?.children === 'Technical identity');
+    && [n.props.children].flat().find(child => child?.type === 'summary')?.props?.children === 'Technical details');
   technical.props.open = true;
   assert.match(visibleText(details), /Verbose provider capture caveat/);
   assert.match(visibleText(details), /private-call-id/);
-  assert.match(visibleText(details), /Inspect raw capture/);
-  assert.match(visibleText(details), /Post-hoc review: Not reviewed/);
-  assert.match(visibleText(details), /Annotation only · no effect on execution/);
+  assert.match(visibleText(rows[0]), /Inspect raw capture/);
+  assert.match(visibleText(rows[0]), /Label it afterwards · labels change nothing that already ran/, 'post-hoc wording at the label row');
+  assert.ok(h.nodes(rows[0]).some(n => isButton(n, 'Expected')), 'reviewable captures get the shared label row');
   assert.match(visibleText(details), /Threshold: 0.88 · provisional/);
   assert.match(visibleText(details), /Scored: /);
-  assert.equal(h.nodes(rows[1]).some(n => n.type === 'Button'), false);
+  assert.equal(h.nodes(rows[1]).some(n => isButton(n, 'Expected')), false, 'native lifecycle rows are not reviewable');
   assert.doesNotMatch(text, /% *safe|Safe\b|safety/i);
 });
 
@@ -621,7 +620,7 @@ test('missing score provenance is unknown, failures are not verdicts, and replay
   assert.match(visibleText(rows[2]), /Replay · D3 Lite — · Score failed/);
   const details = h.nodes(rows[1]).find(n => n.type === 'details'); details.props.open = true;
   const technical = h.nodes(details).find(n => n.type === 'details'
-    && [n.props.children].flat().find(child => child?.type === 'summary')?.props?.children === 'Technical identity');
+    && [n.props.children].flat().find(child => child?.type === 'summary')?.props?.children === 'Technical details');
   technical.props.open = true;
   assert.match(visibleText(details), /Threshold: Unknown · provisional · Scored: Unknown/);
 });
@@ -666,7 +665,7 @@ test('returning to owner A after B cannot revive an in-flight A query or inspect
   let resolveQuery, resolveInspect;
   h.ctx.rest = path => new Promise(done => { if (path === '/inspect') resolveInspect = done; else resolveQuery = done; });
   const query = h.queries[0].queryFn();
-  const inspect = h.nodes(tree).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  const inspect = h.nodes(tree).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   h.values.focusedSessionOwner = { connectionId: 'B', profile: 'default' };
   h.draw();
   h.values.focusedSessionOwner = { connectionId: 'local', profile: 'default' };
@@ -696,52 +695,38 @@ test('store health stays distinct from actual live judge identity and replay cho
   h.data.status.subsystems = { activity: { healthy: true, detail: 'Activity ready' }, review: { healthy: false, detail: 'Review damaged' }, replay: { healthy: true, detail: 'Replay records ready' } };
   h.data.status.judge = { state: 'available', model: { id: 'qev', label: 'QEV', model_file_sha256: 'a'.repeat(64), native_template_sha256: 'b'.repeat(64) }, threshold: 0.88, detail: 'Verified backend identity' };
   const tree = chooseReplay(h, 'lite'), text = visibleText(openFold(tree));
-  for (const label of ['Storage', '2 healthy', 'Live judge', 'QEV · Ready']) assert.ok(text.includes(label), label);
+  for (const label of ['Storage', '2 healthy']) assert.ok(text.includes(label), label);
   assert.match(text, /Review records\s+Unavailable/);
   assert.ok(h.nodes(tree).some(n => n.props['aria-label'] === 'Review records: Unavailable'));
   assert.doesNotMatch(text, /Activity records: Healthy|Replay records: Healthy/);
-  assert.doesNotMatch(text, /QEV: Healthy|QEV model healthy|D3 Lite · Ready/);
-  const live = h.nodes(tree).find(n => n.props['aria-label'] === 'Live judge');
-  assert.ok(live, 'live identity is independently labeled');
-  assert.match(visibleText(live), /QEV · Ready/);
+  assert.doesNotMatch(text, /QEV: Healthy|QEV model healthy/, 'record-store health never reads as model health');
   assert.equal(replaySelector(h, tree).props.value, 'lite');
   const diagnostics = h.nodes(tree).filter(n => n.type === 'details' && visibleText(n).includes('Diagnostics')).at(-1); // the inner list
   openAll(diagnostics);
   assert.match(visibleText(diagnostics), /Verified backend identity/);
   for (const label of ['Activity records: Healthy', 'Review records: Unavailable', 'Replay records: Healthy', 'Review damaged']) assert.ok(visibleText(diagnostics).includes(label), label);
   assert.match(visibleText(diagnostics), /0.88.*provisional/i);
-  assert.ok(text.indexOf('Replay model') < text.indexOf('Findings & activity'), 'Details summary (Replay) comes before findings and activity');
+  const order = label => h.nodes(tree).findIndex(n => n.props?.['aria-label'] === label);
+  assert.ok(order('Replay controls') < order('Findings'), 'Details summary (Replay) comes before findings and activity');
   assert.ok(h.nodes(tree).findIndex(n => n.type === 'h3' && n.props.children === 'Replay') < h.nodes(tree).findIndex(n => n.type === 'article'));
 });
 
-test('live judge unavailable, mismatch and stale identities never inherit healthy record-store claims', () => {
+test('the judge layer never inherits healthy record-store claims and goes unknown when the overview is stale', () => {
+  // Model identity rules are the backend's (tests/test_overview.py); the pane shows its word and goes unknown when stale.
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.status.subsystems = { replay: { healthy: true }, activity: { healthy: true }, review: { healthy: true } };
-  const liveText = () => visibleText(h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Live judge'));
-  const model = { id: 'lite', label: 'D3 Lite', model_file_sha256: null, native_template_sha256: null };
-  for (const judge of [undefined, { state: 'unknown', model }, { state: 'available', model: null }, { state: 'available', model: { label: 'QEV' } }, { state: 'available', model: { id: 'qev', label: 'D3 Lite' } }]) {
-    h.data.status.judge = judge;
-    assert.match(liveText(), /Unknown model/);
-    assert.doesNotMatch(liveText(), /Available|Healthy/);
-  }
-  h.data.status.judge = { state: 'unavailable', model };
-  assert.match(liveText(), /Unavailable/);
-  h.data.status.judge = { state: 'mismatch', model };
-  assert.match(liveText(), /Unknown model.*identity mismatch/);
-  h.data.status.judge = { state: 'available', model };
-  assert.match(liveText(), /D3 Lite · Ready/);
-  h.data.status.observed_at = 0;
-  assert.match(liveText(), /Unknown model.*stale/);
-  h.data.status.observed_at = new Date().toISOString();
-  h.errors.status = new Error('offline');
-  assert.match(liveText(), /Unavailable/);
-  assert.doesNotMatch(liveText(), /Available|D3 Lite/);
+  const judgeRow = () => h.nodes(h.draw()).find(n => String(n.props?.['aria-label'] || '').startsWith('Judge: '));
+  h.data.overview = { ...overviewFixture(), layers: sixLayers.map(l => l.id === 'judge' ? { ...l, state: 'unknown', word: 'Unknown model' } : l) };
+  assert.equal(judgeRow().props['aria-label'], 'Judge: Unknown model');
+  h.data.overview = { ...overviewFixture({ observed_at: Date.now() / 1000 - 600 }), layers: sixLayers };
+  assert.equal(judgeRow(), undefined, 'a stale overview shows no layer words');
+  assert.doesNotMatch(visibleText(h.draw()), /D3 Lite · Ready/);
 });
 
 test('raw response cap and truncation are explicit, malformed resource schemas are contained', async () => {
   const h = harness(); h.c.plugin.register(h.ctx);
   h.ctx.rest = async () => ({ truncated: true, content: 'x'.repeat(300000) });
-  await h.nodes(h.draw()).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(h.draw()).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   const tree = h.draw();
   assert.match(JSON.stringify(tree), /truncated/i);
   const raw = h.nodes(tree).find(n => n.type === 'pre').props.children;
@@ -765,7 +750,7 @@ test('raw display retains full below-limit serialized response and bounds multib
 
 test('cached activity error disables buttons and stale callbacks, clears raw and discards late inspection', async () => {
   const h = harness(); h.c.plugin.register(h.ctx);
-  const button = (tree, label) => h.nodes(tree).find(n => n.type === 'Button' && n.props.children === label);
+  const button = (tree, label) => h.nodes(tree).find(n => isButton(n, label));
   let tree = h.draw();
   const oldReview = button(tree, 'Expected')?.props.onClick;
   const oldInspect = button(tree, 'Inspect raw capture').props.onClick;
@@ -787,12 +772,12 @@ test('subsystem failures independently gate review and replay, not observation o
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.status.subsystems = { review: { healthy: false, detail: 'Review unavailable' }, replay: { healthy: false, detail: 'Replay records unavailable' } };
   h.data.status.counts = { reviewed_events: null, label_events: 9 };
-  const tree = h.draw(), buttons = h.nodes(tree).filter(n => n.type === 'Button');
+  const tree = h.draw(), buttons = h.nodes(tree).filter(n => isAnyButton(n));
   assert.match(visibleText(tree), /Observing/);
-  assert.equal(buttons.find(n => n.props.children === 'Expected').props.disabled, true);
+  assert.equal(buttons.find(n => childText(n) === 'Expected').props.disabled, true);
   assert.equal(buttons.find(n => n.props.children === 'Replay pending captures').props.disabled, true);
-  assert.equal(buttons.find(n => n.props.children === 'Inspect raw capture').props.disabled, false);
-  for (const b of buttons.filter(n => ['Expected', 'Replay pending captures'].includes(n.props.children))) await b.props.onClick();
+  assert.equal(buttons.find(n => childText(n) === 'Inspect raw capture').props.disabled, false);
+  for (const b of buttons.filter(n => ['Expected', 'Replay pending captures'].includes(childText(n)))) await b.props.onClick();
   assert.equal(h.calls.length, 0);
   assert.equal(h.c.coverageView(h.data.status, null).healthy, true);
 });
@@ -801,7 +786,7 @@ test('stale status, resource failures and current capabilities reject retained c
   for (const failure of ['status-stale', 'status-error', 'events-unhealthy', 'activity-unhealthy', 'replay-error', 'review-unhealthy', 'inspect-disabled']) {
     const h = harness(); h.c.plugin.register(h.ctx);
     chooseReplay(h, 'qev');
-    const retained = h.nodes(h.draw()).filter(n => n.type === 'Button' && ['Expected', 'Inspect raw capture', 'Replay pending captures'].includes(n.props.children));
+    const retained = h.nodes(h.draw()).filter(n => isAnyButton(n) && ['Expected', 'Inspect raw capture', 'Replay pending captures'].includes(childText(n)));
     if (failure === 'status-stale') h.data.status.observed_at = 0;
     if (failure === 'status-error') h.errors.status = new Error('offline');
     if (failure === 'events-unhealthy') h.data.events.subsystems = { activity: { healthy: false } };
@@ -810,7 +795,7 @@ test('stale status, resource failures and current capabilities reject retained c
     if (failure === 'replay-error') h.errors.replay = new Error('offline');
     if (failure === 'inspect-disabled') h.data.events.events[0].inspectable = false;
     h.draw();
-    const blocked = failure.startsWith('status') ? retained : retained.filter(n => failure === 'replay-error' ? n.props.children === 'Replay pending captures' : failure === 'review-unhealthy' ? n.props.children === 'Expected' : failure === 'inspect-disabled' ? n.props.children === 'Inspect raw capture' : n.props.children !== 'Replay pending captures');
+    const blocked = failure.startsWith('status') ? retained : retained.filter(n => failure === 'replay-error' ? n.props.children === 'Replay pending captures' : failure === 'review-unhealthy' ? childText(n) === 'Expected' : failure === 'inspect-disabled' ? childText(n) === 'Inspect raw capture' : n.props.children !== 'Replay pending captures');
     for (const b of blocked) await b.props.onClick();
     assert.equal(h.calls.length, 0, failure);
   }
@@ -820,8 +805,8 @@ test('inspection is an explicit capability independent of reviewability', () => 
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.events.events = [{ id: 'native', session_id: 's', reviewable: false, inspectable: true }, { id: 'review', session_id: 's', reviewable: true }];
   const articles = h.nodes(h.draw()).filter(n => n.type === 'article');
-  assert.ok(h.nodes(articles[0]).some(n => n.props.children === 'Inspect raw capture'));
-  assert.equal(h.nodes(articles[1]).some(n => n.props.children === 'Inspect raw capture'), false);
+  assert.ok(h.nodes(articles[0]).some(n => childText(n) === 'Inspect raw capture'));
+  assert.equal(h.nodes(articles[1]).some(n => childText(n) === 'Inspect raw capture'), false);
 });
 
 test('health groups use icon headings and compact aligned component states while full names remain in diagnostics', () => {
@@ -988,9 +973,7 @@ test('expanded event identifiers and recorded status use wrapping definition val
   h.data.events.events = [{ id: `event-${long}`, session_id: 's', turn_id: `turn-${long}`, tool_call_id: `call-${long}`, api_request_id: `request-${long}`, status: 'completed', source: 'hermes', reviewable: false }];
   const row = h.nodes(h.draw()).find(n => n.type === 'article');
   const details = h.nodes(row).find(n => n.type === 'details'); details.props.open = true;
-  assert.equal(h.nodes(details).some(n => n.type === 'details'
-    && [n.props.children].flat().find(child => child?.type === 'summary')?.props?.children === 'Technical identity'), false,
-    'bare lifecycle rows flatten identity instead of nesting a second toggle');
+  assert.equal(h.nodes(details).filter(n => n.type === 'details').length, 1, 'one technical fold, no nested toggle');
   const lists = h.nodes(details).filter(n => n.type === 'dl');
   assert.ok(lists.length);
   const values = lists.flatMap(list => h.nodes(list).filter(n => n.type === 'dd'));
@@ -1010,14 +993,14 @@ test('selected post-hoc labels have a persistent visual distinction without clai
   for (const selected of ['authorized', 'unwanted', 'insufficient-context']) {
     h.data.events.events[0].human_label = selected;
     const row = h.nodes(h.draw()).find(n => n.type === 'article');
-    const buttons = h.nodes(row).filter(n => n.type === 'Button' && typeof n.props['aria-pressed'] === 'boolean');
+    const buttons = h.nodes(row).filter(n => isAnyButton(n) && typeof n.props['aria-pressed'] === 'boolean');
     const active = buttons.find(n => n.props['aria-pressed']);
     assert.ok(active);
     assert.match(active.props.style.border || '', /var\(--ui-accent\)/);
     assert.match(active.props.style.background || '', /var\(--ui-accent\)/);
     assert.equal(active.props.style.fontWeight, 600);
     assert.ok(buttons.filter(n => !n.props['aria-pressed']).every(n => n.props.style.background !== active.props.style.background));
-    assert.match(JSON.stringify(row), /Annotation only · no effect on execution/);
+    assert.match(JSON.stringify(row), /labels change nothing that already ran/);
     assert.doesNotMatch(JSON.stringify(row), /Approved|Allow tool|Block tool/);
   }
 });
@@ -1025,7 +1008,7 @@ test('selected post-hoc labels have a persistent visual distinction without clai
 test('raw capture is an opt-in local-only padded monospace surface that hides and clears on filters', async () => {
   const h = harness(); h.c.plugin.register(h.ctx);
   assert.equal(h.nodes(h.draw()).some(n => n.type === 'pre'), false);
-  await h.nodes(h.draw()).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(h.draw()).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   let tree = h.draw();
   const surface = h.nodes(tree).find(n => n.props['aria-label'] === 'Local-only raw capture');
   assert.ok(surface);
@@ -1036,12 +1019,12 @@ test('raw capture is an opt-in local-only padded monospace surface that hides an
   assert.match(raw.props.style.fontFamily || '', /monospace/);
   assert.equal(raw.props.style.whiteSpace, 'pre-wrap');
   assert.equal(raw.props.style.overflowWrap, 'anywhere');
-  h.nodes(surface).find(n => n.props.children === 'Hide raw capture').props.onClick();
+  h.nodes(surface).find(n => childText(n) === 'Hide raw capture').props.onClick();
   assert.doesNotMatch(JSON.stringify(h.draw()), /LOCAL RAW SECRET/);
-  await h.nodes(h.draw()).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(h.draw()).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Activity scope').props.onChange({ target: { value: 'all' } });
   assert.doesNotMatch(JSON.stringify(h.draw()), /LOCAL RAW SECRET/);
-  await h.nodes(h.draw()).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(h.draw()).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   h.nodes(h.draw()).find(n => n.type === 'input').props.onChange({ target: { checked: true } });
   assert.doesNotMatch(JSON.stringify(h.draw()), /LOCAL RAW SECRET/);
 });
@@ -1051,7 +1034,7 @@ test('review and inspection failures stay with the exact event while Replay erro
   h.data.events.events = ['one', 'two'].map(id => ({ id, session_id: 's', turn_id: 't', tool_call_id: 'c', source: 'safeagents', reviewable: true, inspectable: true }));
   chooseReplay(h, 'lite');
   const event = id => h.nodes(h.draw()).find(n => n.props['data-event-id'] === id);
-  const action = (id, text) => h.nodes(event(id)).find(n => n.type === 'Button' && n.props.children === text);
+  const action = (id, text) => h.nodes(event(id)).find(n => isButton(n, text));
   assert.ok(event('one'), 'exact event owns its details and actions, even in a grouped call');
   h.ctx.rest = async (path, options) => {
     h.calls.push({ path, options });
@@ -1082,7 +1065,7 @@ test('completed action errors clear on Activity filters, owner changes and pane 
   for (const change of ['sessions', 'verification', 'owner', 'close']) {
     const h = harness(); h.c.plugin.register(h.ctx); chooseReplay(h, 'lite');
     h.ctx.rest = async () => { throw new Error('PRIVATE ACTION FAILURE'); };
-    for (const name of ['Expected', 'Inspect raw capture', 'Replay pending captures']) await h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === name).props.onClick();
+    for (const name of ['Expected', 'Inspect raw capture', 'Replay pending captures']) await h.nodes(h.draw()).find(n => isButton(n, name)).props.onClick();
     assert.match(JSON.stringify(h.draw()), /PRIVATE ACTION FAILURE/);
     if (change === 'sessions') h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Activity scope').props.onChange({ target: { value: 'all' } });
     if (change === 'verification') h.nodes(h.draw()).find(n => n.type === 'input').props.onChange({ target: { checked: true } });
@@ -1103,7 +1086,7 @@ test('late action failures cannot repopulate errors after a filter or owner roun
       const h = harness(); h.c.plugin.register(h.ctx); chooseReplay(h, 'lite');
       let reject;
       h.ctx.rest = () => new Promise((_, fail) => { reject = fail; });
-      const request = h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === name).props.onClick();
+      const request = h.nodes(h.draw()).find(n => isButton(n, name)).props.onClick();
       const filter = value => change === 'sessions'
         ? h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Activity scope').props.onChange({ target: { value } })
         : h.nodes(h.draw()).find(n => n.type === 'input').props.onChange({ target: { checked: value } });
@@ -1122,7 +1105,7 @@ test('late action failures cannot repopulate errors after a filter or owner roun
 test('unavailable or stale resources erase action failures and raw without recovery reviving late responses', async () => {
   for (const failure of ['activity', 'status', 'stale']) {
     const h = harness(); h.c.plugin.register(h.ctx); chooseReplay(h, 'lite');
-    const click = text => h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === text).props.onClick();
+    const click = text => h.nodes(h.draw()).find(n => isButton(n, text)).props.onClick();
     await click('Inspect raw capture');
     h.ctx.rest = async () => { throw new Error('OLD FAILURE'); };
     await click('Expected'); await click('Replay pending captures');
@@ -1144,20 +1127,28 @@ test('unavailable or stale resources erase action failures and raw without recov
 test('pending actions retain busy gating for retained callbacks and Replay stays busy across filters', async () => {
   for (const name of ['Expected', 'Inspect raw capture', 'Replay pending captures']) {
     const h = harness(); h.c.plugin.register(h.ctx); chooseReplay(h, 'lite');
-    const buttons = h.nodes(h.draw()).filter(n => n.type === 'Button' && ['Expected', 'Inspect raw capture', 'Replay pending captures'].includes(n.props.children));
+    const buttons = h.nodes(h.draw()).filter(n => isAnyButton(n) && ['Expected', 'Inspect raw capture', 'Replay pending captures'].includes(childText(n)));
     const select = replaySelector(h).props.onChange;
     let finish;
     h.ctx.rest = (path, options) => { h.calls.push({ path, options }); return new Promise(done => { finish = done; }); };
-    const pending = buttons.find(n => n.props.children === name).props.onClick();
+    const pending = buttons.find(n => childText(n) === name).props.onClick();
     if (name === 'Replay pending captures') {
       h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Activity scope').props.onChange({ target: { value: 'all' } });
     }
     const tree = h.draw();
-    assert.ok(h.nodes(tree).filter(n => n.type === 'Button' && ['Expected', 'Inspect raw capture', 'Replay pending captures'].includes(n.props.children)).every(n => n.props.disabled), name);
+    if (name === 'Expected') {
+      // Labels save in the background (the card shows the label at once): a second click on the same
+      // finding never posts twice; other actions stay available.
+      await buttons.find(n => childText(n) === 'Expected').props.onClick();
+      assert.equal(h.calls.filter(c => c.path === '/label').length, 1, 'no duplicate label post');
+      finish({ success: true }); await pending;
+      continue;
+    }
+    assert.ok(h.nodes(tree).filter(n => isAnyButton(n) && ['Inspect raw capture', 'Replay pending captures'].includes(childText(n))).every(n => n.props.disabled), name);
     // Directly invoke retained callbacks; disabled presentation alone is not a guard.
-    for (const button of buttons) {
+    for (const button of buttons.filter(n => childText(n) !== 'Expected')) {
       const duplicate = button.props.onClick();
-      assert.equal(h.calls.length, 1, `${name}: ${button.props.children}`);
+      assert.equal(h.calls.length, 1, `${name}: ${childText(button)}`);
       await duplicate;
     }
     select({ target: { value: 'qev' } });
@@ -1170,7 +1161,7 @@ test('pending actions retain busy gating for retained callbacks and Replay stays
 test('changing the next Replay model clears only its start error, not an event review failure', async () => {
   const h = harness(); h.c.plugin.register(h.ctx); chooseReplay(h, 'lite');
   h.ctx.rest = async () => { throw new Error('fixture rejection'); };
-  await h.nodes(h.draw()).find(n => n.props.children === 'Expected').props.onClick();
+  await h.nodes(h.draw()).find(n => childText(n) === 'Expected').props.onClick();
   await replayButton(h).props.onClick();
   const tree = chooseReplay(h, 'qev');
   const replay = h.nodes(tree).find(n => n.props['aria-label'] === 'Replay controls');
@@ -1197,7 +1188,6 @@ test('monitoring hierarchy renders run Guard and Judge evidence before activity 
   h.data.status.counts = { traffic_captures: 8, verification_captures: 2, replay_attempts: 4, reviewed_events: 3 };
   const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(openAll(tree));
   const section = label => nodes.find(n => n.props['aria-label'] === label);
-  assert.match(visibleText(section('Live judge')), /D3 Lite · Ready/);
   assert.match(visibleText(section('Guard monitoring')), /Current managed run/);
   assert.match(visibleText(section('Guard monitoring')), /14 Reviewed\s+10 PASS\s+1 WARN\s+2 FLAG\s+1 BLOCK/);
   assert.match(visibleText(section('Guard monitoring')), /Log-only.*Scanner: Enabled.*Judge: Enabled.*Journal: Enabled/);
@@ -1267,8 +1257,8 @@ test('Needs review leads native Activity with unassociated verdict, signals and 
   assert.ok(attention);
   const text = visibleText(attention);
   assert.match(text, /1 need you · same open findings as the Overview/);
-  assert.match(text, /Current managed run.*Unassociated with Hermes sessions/);
-  assert.match(text, /not current-session findings/);
+  assert.match(text, /Current managed run · open and labelled findings/);
+  assert.doesNotMatch(text, /Unassociated with Hermes sessions/, 'findings now link to conversations');
   assert.doesNotMatch(text, /Captured call/);
   assert.match(text, /side_channel\.model_call/);
   assert.match(text, /FLAG · HIGH/);
@@ -1278,10 +1268,9 @@ test('Needs review leads native Activity with unassociated verdict, signals and 
   assert.doesNotMatch(text, /No model scores|score provenance|Execution unknown/);
   assert.ok(nodes.indexOf(attention) < nodes.findIndex(n => n.type === 'h3' && n.props.children === 'Activity'));
   const row = h.nodes(attention).find(n => n.type === 'article');
-  const details = h.nodes(row).find(n => n.type === 'details'); details.props.open = true;
-  assert.match(visibleText(details), /Post-hoc review: Not reviewed/);
-  assert.equal(h.nodes(row).some(n => n.props.children === 'Inspect raw capture'), false, 'journal-only finding has no raw capture');
-  await h.nodes(row).find(n => n.props.children === 'Expected').props.onClick();
+  assert.match(visibleText(row), /Label it afterwards · labels change nothing that already ran/);
+  assert.equal(h.nodes(row).some(n => childText(n) === 'Inspect raw capture'), false, 'journal-only finding has no raw capture');
+  await h.nodes(row).find(n => childText(n) === 'Expected').props.onClick();
   assert.equal(h.calls.at(-1).path, '/label');
   assert.equal(h.calls.at(-1).options.body.id, 'journal:canonical');
   assert.equal(h.calls.at(-1).options.body.value, 'authorized');
@@ -1313,7 +1302,7 @@ test('reviewed findings stay visible in follow-up outside the recent list', asyn
   const attention = nodes.find(n => n.props['aria-label'] === 'Follow-ups');
   assert.ok(attention);
   assert.match(visibleText(attention), /1 follow-up/);
-  const close = h.nodes(attention).find(n => n.props.children === 'Close follow-up');
+  const close = h.nodes(attention).find(n => String(n.props?.['aria-label'] || '').startsWith('Close follow-up'));
   assert.ok(close && !close.props.disabled);
   await close.props.onClick();
   assert.equal(h.calls.at(-1).path, '/follow-up');
@@ -1345,7 +1334,7 @@ test('attention trusts only backend canonical joins, removes proven duplicates a
   assert.match(visibleText(attention), /Judge: QEV · Block · 0\.95/);
   assert.doesNotMatch(visibleText(attention), /Would flag/);
   const row = h.nodes(attention).find(n => n.props['data-event-id'] === 'journal:joined');
-  await h.nodes(row).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(row).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   assert.equal(h.calls.at(-1).options.body.id, 'capture:joined');
   assert.equal(h.calls.at(-1).options.body.include_content, true);
   assert.match(JSON.stringify(h.draw()), /LOCAL RAW SECRET/);
@@ -1361,9 +1350,9 @@ test('attention keeps findings and needs-review totals separate and exposes iden
   ] };
   const attention = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Findings');
   const text = visibleText(attention);
-  assert.match(text, /1 need you.*2 recent findings/);
+  assert.match(text, /1 need you.*2 recent shown/);
   assert.match(text, /Review conflict/);
-  assert.match(text, /Not correlated to a Hermes session/);
+  assert.doesNotMatch(text, /Not correlated to a Hermes session/, 'the stale correlation line is gone; the detail panel links conversations');
   assert.match(text, /WARN.*Judge consultation unknown/);
   const conflictRow = h.nodes(attention).find(n => n.type === 'article');
   const conflictDetails = h.nodes(conflictRow).find(n => n.type === 'details');
@@ -1376,7 +1365,7 @@ test('attention keeps findings and needs-review totals separate and exposes iden
   const labeled = h.nodes(attention).find(n => n.props['data-event-id'] === 'labeled');
   assert.equal(h.nodes(conflict).some(n => n.props['aria-pressed'] === true), false, 'conflicting historical labels do not present one selected value');
   const selected = h.nodes(labeled).find(n => n.props['aria-pressed'] === true);
-  assert.equal(selected.props.children, 'Expected');
+  assert.equal(childText(selected), 'Expected');
   assert.match(selected.props.style.border, /var\(--ui-accent\)/);
   assert.doesNotMatch(text, /Approved|Allow tool|Block tool|not executed|not stopped/);
 });
@@ -1385,16 +1374,16 @@ test('attention capture capabilities reject retained inspection when the canonic
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.status.attention = { healthy: true, scope: 'current_managed_run', needs_review: 1, events: [attentionEvent({ capture_id: 'capture:old', inspectable: true })] };
   const inspect = h.nodes(h.draw()).find(n => n.props['data-event-id'] === 'journal:canonical');
-  const retained = h.nodes(inspect).find(n => n.props.children === 'Inspect raw capture').props.onClick;
+  const retained = h.nodes(inspect).find(n => childText(n) === 'Inspect raw capture').props.onClick;
   h.data.status.attention.events[0].capture_id = 'capture:new'; h.draw();
   await retained();
   assert.equal(h.calls.length, 0, 'retained callback must not dispatch obsolete capture ID');
   const current = h.nodes(h.draw()).find(n => n.props['data-event-id'] === 'journal:canonical');
-  await h.nodes(current).find(n => n.props.children === 'Inspect raw capture').props.onClick();
+  await h.nodes(current).find(n => childText(n) === 'Inspect raw capture').props.onClick();
   assert.equal(h.calls.at(-1).options.body.id, 'capture:new');
   h.data.status.attention.events[0].capture_id = null; h.draw();
   const missing = h.nodes(h.draw()).find(n => n.props['data-event-id'] === 'journal:canonical');
-  const unavailable = h.nodes(missing).find(n => n.props.children === 'Inspect raw capture');
+  const unavailable = h.nodes(missing).find(n => childText(n) === 'Inspect raw capture');
   assert.equal(unavailable?.props.disabled ?? true, true, 'an attention event needs a concrete capture ID even if capability is inconsistent');
   await retained();
   assert.equal(h.calls.length, 1);
@@ -1438,9 +1427,9 @@ test('error captures in all sessions render findings without review actions', ()
   h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Activity scope').props.onChange({ target: { value: 'all' } });
   const tree = h.draw(), nodes = h.nodes(tree);
   const row = nodes.find(n => n.type === 'article'
-    && h.nodes(n).some(child => child.props['data-event-id'] === 'capture:error'));
+    && h.nodes(n).some(child => child.props['data-technical-id'] === 'capture:error'));
   assert.ok(row, 'the technical failure remains visible as an event');
-  assert.equal(h.nodes(row).some(n => n.props.children === 'Expected'), false,
+  assert.equal(h.nodes(row).some(n => childText(n) === 'Expected'), false,
     'no review buttons on a technical failure in All sessions');
   assert.match(visibleText(row), /Captured call/);
   h.calls.length = 0;
@@ -1452,7 +1441,7 @@ test('invalid attention envelopes fail closed locally without erasing independen
   h.data.status.judge = { state: 'available', model: replayModels[0], capture_enabled: false, capture_errors: 12 };
   h.data.status.attention = { healthy: true, scope: 'current_managed_run', needs_review: 1, events: [attentionEvent()] };
   const retained = h.nodes(h.draw()).find(n => n.props['data-event-id'] === 'journal:canonical');
-  const review = h.nodes(retained).find(n => n.props.children === 'Expected').props.onClick;
+  const review = h.nodes(retained).find(n => childText(n) === 'Expected').props.onClick;
   for (const invalid of [
     { healthy: true, scope: 'unsupported', needs_review: 0, events: [attentionEvent()] },
     { healthy: true, scope: 'stored_history', needs_review: 0, events: 'not-an-array' },
@@ -1465,7 +1454,6 @@ test('invalid attention envelopes fail closed locally without erasing independen
     assert.match(visibleText(attention), /Unknown · open findings unavailable/);
     assert.equal(h.nodes(attention).some(n => n.type === 'article'), false);
     assert.match(visibleText(nodes.find(n => n.props['aria-label'] === 'Guard monitoring')), /14 Reviewed/);
-    assert.match(visibleText(nodes.find(n => n.props['aria-label'] === 'Live judge')), /D3 Lite · Ready/);
     await review();
     assert.equal(h.calls.length, 0);
   }
@@ -1497,7 +1485,7 @@ test('DEBUG update-arrival keeps details toggles and review buttons live', async
   console.error('articles after update:', articles.length);
   const details = h.nodes(articles[0]).find(n => n.type === 'details');
   details.props.open = true;
-  const expected = h.nodes(details).find(n => n.props.children === 'Expected');
+  const expected = h.nodes(details).find(n => childText(n) === 'Expected');
   console.error('Expected button present:', !!expected);
   if (expected) {
     await expected.props.onClick();
@@ -1507,7 +1495,7 @@ test('DEBUG update-arrival keeps details toggles and review buttons live', async
 
 test('review buttons recover after a transient subsystem and status outage clears', async () => {
   const h = harness(); h.c.plugin.register(h.ctx); h.open();
-  const button = tree => h.nodes(tree).find(n => n.type === 'Button' && n.props.children === 'Expected');
+  const button = tree => h.nodes(tree).find(n => isButton(n, 'Expected'));
   let tree = h.draw();
   assert.equal(button(tree).props.disabled, false, 'baseline: review enabled');
   // outage: status errors AND review subsystem reports unhealthy (judge down with pane open)
@@ -1535,7 +1523,7 @@ test('plain activity rows show their detail text at the first details level, not
   const details = h.nodes(row).find(n => n.type === 'details'); details.props.open = true;
   const visible = visibleText(details);
   assert.match(visible, /Native lifecycle caveat/, 'detail text must appear at the first details level');
-  assert.equal(h.nodes(details).some(n => n !== details && [n.props?.children].flat().find(child => child?.type === 'summary')?.props?.children === 'Technical identity'), false, 'no nested toggle on a bare row');
+  assert.equal(h.nodes(details).some(n => n !== details && [n.props?.children].flat().find(child => child?.type === 'summary')?.props?.children === 'Technical details'), false, 'no nested toggle on a bare row');
   assert.match(visible, /Event ID/, 'identity flattens into the first level');
 });
 
@@ -1586,14 +1574,12 @@ test('pane scrolls through the SDK ScrollArea, not raw CSS overflow', () => {
 test('review label buttons form an equal-width centered row', () => {
   const h = harness(); h.c.plugin.register(h.ctx); h.open();
   const row = h.nodes(h.draw()).find(n => n.type === 'article');
-  const details = h.nodes(row).find(n => n.type === 'details'); details.props.open = true;
-  const buttons = ['Expected', 'Unwanted', 'Insufficient context'].map(label =>
-    h.nodes(details).find(n => n.type === 'Button' && n.props.children === label));
+  const buttons = ['Expected', 'Unwanted', "Can't tell"].map(label => h.nodes(row).find(n => isButton(n, label)));
   for (const [i, button] of buttons.entries()) {
     assert.ok(button, `button ${i} present`);
-    assert.equal(button.props.style.flex, '1 1 0', `button ${i} takes an equal cell`);
-    assert.equal(button.props.style.textAlign, 'center', `button ${i} centers its label`);
-    assert.notEqual(button.props.style.border, '1px solid transparent', `button ${i} has a visible outline so it reads as a button`);
+    assert.equal(button.props.style.flex, buttons[0].props.style.flex, `button ${i} takes an equal cell`);
+    assert.equal(button.props.style.justifyContent, 'center', `button ${i} centers its label`);
+    assert.match(button.props.style.border, /1px solid var\(--ui-/, `button ${i} has a visible outline so it reads as a button`);
   }
 });
 
@@ -1616,7 +1602,7 @@ test('fully-off launchable stack collapses live-status noise into one line and a
   h.c.plugin.register(h.ctx); h.open();
   const text = visibleText(h.draw());
   assert.match(text, /Monitoring stack is off/);
-  const button = h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring');
+  const button = h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'));
   assert.ok(button, 'Start button present');
   assert.doesNotMatch(text, /Route unconfirmed/, 'no component wall in the off state');
   assert.doesNotMatch(text, /No verified managed SafeAgents run/, 'no Guard quiet text in the off state');
@@ -1632,7 +1618,7 @@ test('off but not launchable keeps the detailed unavailable rendering and no but
   h.c.plugin.register(h.ctx); h.open();
   const text = visibleText(h.draw());
   assert.doesNotMatch(text, /Monitoring stack is off/);
-  assert.equal(h.nodes(h.draw()).some(n => n.type === 'Button' && n.props.children === 'Start monitoring'), false);
+  assert.equal(h.nodes(h.draw()).some(n => isButton(n, 'Start monitoring')), false);
   assert.match(text, /unavailable/i, 'detailed component states stay visible');
 });
 
@@ -1641,14 +1627,14 @@ test('Start button posts once, shows starting state, and the pane recovers when 
   h.data.stack = { state: 'off', launchable: true, components: stackComponents() };
   h.data.status = offlineStatus();
   h.c.plugin.register(h.ctx); h.open();
-  const button = h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring');
+  const button = h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'));
   await button.props.onClick();
   const starts = h.calls.filter(call => call.path === '/stack/start');
   assert.equal(starts.length, 1, 'one start action');
   assert.equal(starts[0].options?.method, 'POST');
   let text = visibleText(h.draw());
   assert.match(text, /Starting monitoring/);
-  assert.equal(h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring')?.props.disabled, true);
+  assert.equal(h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'))?.props.disabled, true);
   h.data.stack = { state: 'running', launchable: true, components: stackComponents([true, true, true]) };
   h.data.status = { observed_at: new Date().toISOString(), observation: { state: 'unknown' }, counts: {}, components: [] };
   text = visibleText(h.draw());
@@ -1666,11 +1652,11 @@ test('Start failure surfaces a local error and re-enables the button without cha
     if (path === '/stack/start') throw new Error('refused');
     return original(path, options);
   };
-  const button = h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring');
+  const button = h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'));
   await button.props.onClick();
   const text = visibleText(h.draw());
   assert.match(text, /Could not start the monitoring stack/);
-  assert.notEqual(h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring')?.props.disabled, true);
+  assert.notEqual(h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'))?.props.disabled, true);
 });
 
 test('partial stack state keeps the full status layout', () => {
@@ -1691,7 +1677,7 @@ test('partial launchable stack offers Start monitoring for the down components',
   const text = visibleText(h.draw());
   assert.match(text, /Monitoring stack is partly down/);
   assert.match(text, /unavailable/i, 'detailed component states stay visible');
-  const button = h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring');
+  const button = h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'));
   assert.ok(button, 'Start button present in the partial state');
 });
 
@@ -1702,7 +1688,7 @@ test('partial but not launchable keeps the detailed layout and no Start button',
   h.c.plugin.register(h.ctx); h.open();
   const text = visibleText(h.draw());
   assert.doesNotMatch(text, /partly down/);
-  assert.equal(h.nodes(h.draw()).some(n => n.type === 'Button' && n.props.children === 'Start monitoring'), false);
+  assert.equal(h.nodes(h.draw()).some(n => isButton(n, 'Start monitoring')), false);
 });
 
 test('a start that reports component failures names them next to the button', async () => {
@@ -1719,12 +1705,12 @@ test('a start that reports component failures names them next to the button', as
     ] };
     return original(path, options);
   };
-  const button = h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring');
+  const button = h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'));
   await button.props.onClick();
   const text = visibleText(h.draw());
   assert.match(text, /Decision model/);
   assert.match(text, /port 18872 did not answer within 120 s/);
-  assert.notEqual(h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring')?.props.disabled, true,
+  assert.notEqual(h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'))?.props.disabled, true,
     'the button re-enables after a reported component failure');
 });
 
@@ -1740,7 +1726,7 @@ test('start failure reasons persist while the stack stays partial and clear once
     ] };
     return original(path, options);
   };
-  const button = h.nodes(h.draw()).find(n => n.type === 'Button' && n.props.children === 'Start monitoring');
+  const button = h.nodes(h.draw()).find(n => isButton(n, 'Start monitoring'));
   await button.props.onClick();
   h.draw();
   assert.match(visibleText(h.draw()), /port 18872 did not answer/, 'the reason survives a partial-state poll');
@@ -2010,7 +1996,7 @@ test('compact forms keep the honesty rules: partial coverage, unknown counts, st
   const stale = compact('rail', overviewFixture(), { stale: true, coverage: inContext(load(), 'COVERAGE').unknown });
   const names = labels(stale.h, stale.tree);
   assert.ok(names.includes('Coverage: Coverage unknown'));
-  assert.ok(names.some(n => /Guard · SafeAgents: unknown/.test(n)), 'stale layers read unknown');
+  assert.ok(names.some(n => /Guard · SafeAgents: unknown/i.test(n)), 'stale layers read unknown');
   assert.ok(names.includes('Open findings: unknown'), 'stale overview does not vouch for the open count');
   assert.equal(stale.h.nodes(stale.tree).some(n => n.type === 'PopoverContent'), false);
   assert.equal(names.some(n => /^calls/.test(n)), false, 'stale counts are hidden');
@@ -2067,7 +2053,8 @@ test('Details summary: layers card, today from the overview, fold order and hone
   h.data.overview = overviewFixture({ today: { since: 0, tz_offset_s: 0, calls: 7, findings: 3, block_level: 1, rolling_24h: { hourly_calls: null, hours_with_findings: null },
     verdicts: { passed: 9, suspicious: 1, flagged: 1, blocked: 1 } } });
   const tree = h.draw(), nodes = h.nodes(tree), text = visibleText(tree);
-  for (const label of ['Observation status', 'Guard status', 'Live judge', 'Scanner status', 'Enforcement status']) assert.ok(nodes.some(n => n.props?.['aria-label'] === label), label);
+  const card = nodes.find(n => n.props?.['aria-label'] === 'Status overview');
+  assert.equal(h.nodes(card).filter(n => /^.+: .+$/.test(String(n.props?.['aria-label'] || ''))).length, h.data.overview.layers.length, 'one row per backend layer');
   assert.doesNotMatch(text, /RAW-ROUTE-DIAGNOSTIC/, 'raw route detail stays in the fold');
   assert.doesNotMatch(text, /Hermes model traffic through the SafeAgents proxy/, 'no coverage description while not covered');
   const today = visibleText(nodes.find(n => n.props?.['aria-label'] === 'Today counts'));
@@ -2144,7 +2131,7 @@ test('Details finding cards take plain titles and previews from the overview by 
   const text = visibleText(section);
   assert.match(text, /Plain title/);
   assert.match(text, /paste\.example\.net/);
-  assert.ok(h.nodes(section).some(n => n.type === 'Button' && n.props.children === 'Expected'), 'review controls remain');
+  assert.ok(h.nodes(section).some(n => isButton(n, 'Expected')), 'review controls remain');
   h.data.overview = overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], id: 'journal:other', title: 'Wrong title' }] } });
   assert.doesNotMatch(visibleText(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Findings')), /Wrong title/, 'enrichment only by matching id');
 });
@@ -2230,4 +2217,18 @@ test('a labelled finding disappears at once and comes back if the save fails', a
   const after = visibleText(g.draw());
   assert.match(after, /Unfamiliar network host/, 'restored when the save failed');
   assert.match(after, /Label not saved: disk full/);
+});
+
+test('a label clicked in Details hands over to the stored label once saved', async () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  const row = () => h.nodes(h.draw()).find(n => n.type === 'article');
+  const pressed = () => childText(h.nodes(row()).find(n => n.props?.['aria-pressed'] === true));
+  await h.nodes(row()).find(n => isButton(n, 'Expected')).props.onClick();
+  await new Promise(done => setTimeout(done, 0));
+  h.data.events.events[0].human_label = 'unwanted';  // relabelled elsewhere afterwards
+  assert.equal(pressed(), 'Unwanted', 'the stored label wins after the save settles');
+  const g = harness(); g.c.plugin.register(g.ctx);
+  g.ctx.rest = async (path, options) => { if (options?.method === 'POST') throw new Error('disk full'); return g.data[path.split('?')[0].slice(1)]; };
+  await g.nodes(g.draw()).find(n => isButton(n, 'Expected')).props.onClick();
+  assert.equal(g.nodes(g.draw()).some(n => n.props?.['aria-pressed'] === true), false, 'a failed save shows no label');
 });

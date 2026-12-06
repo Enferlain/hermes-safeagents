@@ -6,6 +6,13 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- One design on both tabs (OpenSpec `pane-one-design`):
+  - a shared layer list with the same words;
+  - card facts for every finding;
+  - one label row with "Can't tell" and instant labels everywhere;
+  - Details findings and activity rebuilt in the new style;
+  - stale "not correlated" claims and duplicate lines removed.
+
 - Where a finding matched (OpenSpec `finding-match`): cards show the flagged line with the flagged part highlighted.
   - Unfamiliar-host findings use SafeAgents' own reason.
   - Scanner findings re-run the installed checks (helper `locate_match.py`, cached per version).

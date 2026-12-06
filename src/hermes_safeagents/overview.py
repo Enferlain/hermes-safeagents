@@ -132,19 +132,45 @@ def evidence_state(path, enabled_here, now=None):
     return {'state': 'off', 'detail': 'No evidence recorded.'}
 
 
+KNOWN_MODELS = {'lite': 'D3 Lite', 'qev': 'QEV'}
+COVERAGE_WORDS = {'watching': ('ok', 'Watching'), 'partly_watching': ('warn', 'Partly watching'),
+                  'not_watching': ('warn', 'Not watching'), 'unknown': ('unknown', 'Unknown')}
+
+
 def layers(status, evidence):
+    """The protection layers, one list for both tabs: each {id, label, state (ok|warn|unknown|off), word,
+    detail}. ``word`` is the state as shown; raw route diagnostics stay out (the coverage reason has them)."""
     monitoring, judge = status.get('monitoring') or {}, status.get('judge') or {}
-    model = (judge.get('model') or {}).get('label')
-    guard_state = {'verified': 'ok', 'degraded': 'warn'}.get(monitoring.get('state'), 'unknown')
+    active = monitoring.get('state') in ('verified', 'degraded')
+    policy = (monitoring.get('policy') or {}) if active else {}
+    # A model is named only when its catalogue id and label agree (the pane's former rule); else Unknown model.
+    raw_model = judge.get('model') or {}
+    model = KNOWN_MODELS.get(raw_model.get('id')) if KNOWN_MODELS.get(raw_model.get('id')) == raw_model.get('label') else None
     evidence = evidence or {'state': 'unknown', 'detail': 'Not checked.'}
+    seen, _ = coverage(status)
+    obs_state, obs_word = COVERAGE_WORDS.get(seen, COVERAGE_WORDS['unknown'])
+    mode = {'log-only': 'Log-only', 'enforcing': 'Enforcing'}.get(policy.get('mode'))
+    judge_state, judge_word = {'available': ('ok', f'{model} · Ready') if model else ('unknown', 'Unknown model'),
+                               'mismatch': ('warn', 'Unknown model · identity mismatch'),
+                               'unavailable': ('warn', 'Unavailable')}.get(judge.get('state'), ('unknown', 'Unknown model'))
+    threshold = judge.get('threshold')
+    scanner = policy.get('scanner_enabled')
     return [
-        {'id': 'guard', 'label': 'Guard · SafeAgents', 'state': guard_state, 'detail': monitoring.get('detail')},
-        {'id': 'judge', 'label': f'Judge · {model}' if model else 'Judge',
-         'state': 'ok' if judge.get('state') == 'available' else 'unknown', 'detail': judge.get('detail')},
-        {'id': 'evidence', 'label': 'Evidence', 'state': evidence['state'], 'detail': evidence['detail']},
-        {'id': 'enforcement', 'label': 'Enforcement', 'state': 'off',
-         'detail': (status.get('enforcement') or {}).get('detail') or 'Observation only; no live blocking.'},
+        {'id': 'observation', 'label': 'Observation', 'state': obs_state, 'word': obs_word,
+         'detail': 'Hermes model traffic through the SafeAgents proxy'},
+        {'id': 'guard', 'label': 'Guard · SafeAgents', 'state': {'verified': 'ok', 'degraded': 'warn'}.get(monitoring.get('state'), 'unknown'),
+         'word': {'verified': 'Verified', 'degraded': 'Degraded'}.get(monitoring.get('state'), 'Unknown'),
+         'detail': ' · '.join(filter(None, [mode, 'current managed run'])) if active else 'No verified managed SafeAgents run'},
+        {'id': 'judge', 'label': 'Judge', 'state': judge_state, 'word': judge_word,
+         'detail': f'threshold {threshold} (provisional)' if isinstance(threshold, (int, float)) else 'Threshold not reported'},
+        {'id': 'scanner', 'label': 'Scanner', 'state': 'ok' if scanner is True else 'warn' if scanner is False else 'unknown',
+         'word': 'On' if scanner is True else 'Off' if scanner is False else 'Unknown', 'detail': 'atif-scan checks and plugin self-protection'},
+        {'id': 'evidence', 'label': 'Evidence', 'state': evidence['state'],
+         'word': {'ok': 'Recording', 'unknown': 'Unknown', 'off': 'Off'}.get(evidence['state'], 'Unknown'), 'detail': evidence['detail']},
+        {'id': 'enforcement', 'label': 'Enforcement', 'state': 'off', 'word': 'No blocking from this pane' if policy.get('mode') == 'enforcing' else 'Off · log-only',
+         'detail': 'The run reports enforcing mode; this pane adds no blocking' if policy.get('mode') == 'enforcing' else 'This pane adds no blocking path'},
     ]
+
 
 
 def _calls(events, now):
@@ -245,15 +271,38 @@ def needs_you(attention, catalogue, matched=None, targets=None, matches=None):
                       'conflict': event.get('review_conflict') is True,
                       'target': (targets or {}).get(event.get('id')),
                       # Where it matched (line, highlight, note), when known: see service._matches.
-                      'match': (matches or {}).get(event.get('id'))})
+                      'match': card_match((matches or {}).get(event.get('id')))})
         call = (matched or {}).get(event.get('id'))
         if call:  # pinned to one Hermes call: say where it happened
             items[-1].update(session_id=call['session_id'], session_title=call.get('session_title'), matched=True)
         if len(items) >= NEEDS_YOU_LIMIT:
             break
     count = attention.get('needs_review') if healthy else None
+    follow = attention.get('follow_up_count')
     return {'count': count, 'complete': healthy and count == len(items),
-            'scope': attention.get('scope'), 'items': items}
+            'scope': attention.get('scope'), 'items': items,
+            'follow_ups': follow if isinstance(follow, int) and follow >= 0 else None}
+
+
+def card_match(match):
+    """A match as cards draw it: without the detail panel's context lines."""
+    return {k: v for k, v in match.items() if k not in ('context', 'hit')} if isinstance(match, dict) else None
+
+
+def finding_cards(attention, catalogue, matched=None, targets=None, matches=None):
+    """{finding id: {title, explanation, target, match, session_title}} for every finding the review records
+    list (open or labelled, follow-ups included), so both tabs draw every card from the same facts."""
+    attention = attention or {}
+    out = {}
+    for event in list(attention.get('events') or []) + list(attention.get('follow_up_events') or []):
+        fid = event.get('id') if isinstance(event, dict) else None
+        if not isinstance(fid, str) or fid in out:
+            continue
+        call = (matched or {}).get(fid)
+        out[fid] = {'title': finding_title(event, catalogue), 'explanation': explanation(event),
+                    'target': (targets or {}).get(fid), 'match': card_match((matches or {}).get(fid)),
+                    'session_title': call.get('session_title') if call else None}
+    return out
 
 
 def activity(events, session_id, now, context=None, marks=None):
@@ -330,6 +379,7 @@ def build(status, events, session_id=None, now=None, catalogue=None, evidence=No
             'layers': layers(status, evidence),
             'today': today(events, now, sources) if events is not None else None,
             'needs_you': needs_you(status.get('attention'), catalogue, pinned, targets, context.get('matches')),
+            'findings': finding_cards(status.get('attention'), catalogue, pinned, targets, context.get('matches')),
             # Activity is unknown (None) when events or the native record file are unavailable.
             'activity': activity(events, session_id, now, context, marks) if native else None,
             'sessions_today': sessions_today(calls, matched, titles, now, by_id) if native else None,
