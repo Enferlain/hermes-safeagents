@@ -675,7 +675,7 @@ function SecurityPanel({ ctx, scope, status }) {
       jsx('div', { style: { ...muted, fontSize: 11, marginTop: 3 }, title: row.attention ? displayTime(primary.time) : undefined, children: row.attention
         ? `${primary.tool || 'Tool unknown'} · SafeAgents · ${displayTime(primary.time)}`
         : (row.sources.map(sourceLabel).join(' · ') || 'Source unknown') }),
-      row.attention && known?.target ? jsx('div', { style: { marginTop: 6 }, children: targetBox(known.target) }) : null,
+      row.attention && (known?.match || known?.target) ? jsx('div', { style: { marginTop: 6 }, children: matchBox(known.match, known.target) }) : null,
       row.attention && known?.explanation ? jsx('div', { style: { fontSize: 11.5, marginTop: 6 }, children: known.explanation }) : null,
       row.attention && typeof primary.id === 'string' && primary.id.startsWith('journal:') ? jsx('button', { type: 'button', 'aria-expanded': !!openFindings[primary.id],
         onClick: () => setOpenFindings(previous => ({ ...previous, [primary.id]: !previous[primary.id] })),
@@ -1175,7 +1175,18 @@ function FindingDetail({ ctx, scope, id }) {
   const note = text => jsx('div', { style: { fontSize: 10.5, color: TONE.off, marginTop: 3 }, children: text });
   const conv = d.conversation;
   const outcome = d.judge?.outcome ? ({ allow: 'Allowed', block: 'Would block', error: 'Could not decide' })[d.judge.outcome] : null;
+  const m = validMatch(d.match) && Array.isArray(d.match.context) ? d.match : null;
   return jsxs('div', { 'aria-label': 'Full call and context', style: box, children: [
+    m ? part(`Where it matched · line ${m.line} of ${m.of}`, [
+      jsx('pre', { style: { ...mono, margin: 0, fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 8, borderRadius: 5, border: `1px solid ${hairline}`, background: 'var(--ui-bg-card, transparent)' },
+        children: m.context.map(row => jsxs('span', { key: row.n, style: { display: 'block', background: row.n === m.line ? 'color-mix(in srgb, var(--ui-yellow, #b7791f) 12%, transparent)' : 'transparent' }, children: [
+          jsx('span', { 'aria-hidden': true, style: { color: TONE.off, display: 'inline-block', minWidth: 28, textAlign: 'right', marginRight: 8 }, children: row.n }),
+          ...(row.n === m.line && m.hit && typeof m.hit.match === 'string' && m.hit.match
+            ? [m.hit.before, jsx('mark', { style: markStyle, children: m.hit.match }), m.hit.after]
+            : [row.text]),
+        ] })) }),
+      note(m.kind === 'rule' ? `From SafeAgents' own reason: ${typeof m.note === 'string' ? m.note : ''}` : `${typeof m.note === 'string' ? m.note : 'Re-checked'} · today's rules, run on the saved call`),
+    ]) : null,
     part('What it ran', [
       jsx('pre', { style: { ...mono, margin: 0, fontSize: 11, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflowY: 'auto', padding: 8, borderRadius: 5,
         border: `1px solid ${hairline}`, background: 'var(--ui-bg-card, transparent)', userSelect: 'text', WebkitUserSelect: 'text' }, children: d.arguments || '(no arguments recorded)' }),
@@ -1197,6 +1208,24 @@ function FindingDetail({ ctx, scope, id }) {
         : 'No Hermes call with the same tool and arguments was found near that time.' }),
       note(conv ? 'Linked by tool, time and identical arguments' : 'It may be a model request Hermes never ran, or from before Hermes kept these records.'),
     ]),
+  ] });
+}
+// Where a finding matched: the flagged line with the flagged part highlighted (from /overview or
+// /finding; text is already redacted server-side). Falls back to the plain preview when unknown.
+const markStyle = { background: 'color-mix(in srgb, var(--ui-yellow, #b7791f) 30%, transparent)', color: 'inherit', borderRadius: 2, padding: '0 1px' };
+function validMatch(match) {
+  return match && typeof match === 'object' && Number.isInteger(match.line) && ['before', 'match', 'after'].every(k => typeof match[k] === 'string');
+}
+function matchBox(match, fallback) {
+  if (!validMatch(match)) return targetBox(fallback);
+  return jsxs('div', { 'aria-label': 'Where it matched', style: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }, children: [
+    jsxs('div', { title: `${match.before}${match.match}${match.after}`, style: { ...mono, fontSize: 11, padding: '5px 8px', borderRadius: 5, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+      background: 'color-mix(in srgb, var(--ui-text-primary) 4%, transparent)', border: `1px solid ${hairline}` }, children: [
+      jsx('span', { style: { color: TONE.off }, children: `line ${match.line} · ` }), match.before,
+      match.match ? jsx('mark', { style: markStyle, children: match.match }) : null, match.after] }),
+    jsx('div', { style: { fontSize: 10.5, color: TONE.warn }, children: match.hidden
+      ? 'The flagged text is itself credential-like, so it stays redacted'
+      : `Flagged: ${match.kind === 'rule' ? (typeof match.note === 'string' ? match.note : match.match) : `${match.match}${typeof match.note === 'string' ? ` · ${match.note}` : ''}`}` }),
   ] });
 }
 function findingMeta(item, now) {
@@ -1246,7 +1275,7 @@ function findingCard(item, ui) {
       pill(item.tag, item.tag === 'BLOCK' ? 'bad' : 'warn'),
     ] }),
     jsx('div', { style: { fontSize: 10.5, color: TONE.muted }, children: findingMeta(item, ui.now) }),
-    targetBox(item.target),
+    matchBox(item.match, item.target),
     item.explanation ? jsx('div', { style: { fontSize: 11.5 }, children: item.explanation }) : null,
     jsx('div', { style: { fontSize: 10, color: TONE.off, marginTop: 'auto' }, children: 'Label it afterwards · labels change nothing that already ran' }),
     jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 }, children: [

@@ -6,6 +6,11 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Where a finding matched (OpenSpec `finding-match`): cards show the flagged line with the flagged part highlighted.
+  - Unfamiliar-host findings use SafeAgents' own reason.
+  - Scanner findings re-run the installed checks (helper `locate_match.py`, cached per version).
+  - The detail panel shows the surrounding lines.
+
 - Finding detail (OpenSpec `finding-detail`): `GET /finding/{id}` and **Show full call & context** in Details:
   - the whole redacted call;
   - the signals;

@@ -229,7 +229,7 @@ def today(events, now, sources):
     }
 
 
-def needs_you(attention, catalogue, matched=None, targets=None):
+def needs_you(attention, catalogue, matched=None, targets=None, matches=None):
     """Open findings (unlabelled or conflicting, as service._attention counts them). The count is None
     when review records are unhealthy; ``complete`` says whether ``items`` is the full list."""
     attention = attention or {}
@@ -243,7 +243,9 @@ def needs_you(attention, catalogue, matched=None, targets=None):
                       'time': event.get('time'), 'explanation': explanation(event),
                       'session_id': event.get('session_id'), 'follow_up': event.get('follow_up') is True,
                       'conflict': event.get('review_conflict') is True,
-                      'target': (targets or {}).get(event.get('id'))})
+                      'target': (targets or {}).get(event.get('id')),
+                      # Where it matched (line, highlight, note), when known: see service._matches.
+                      'match': (matches or {}).get(event.get('id'))})
         call = (matched or {}).get(event.get('id'))
         if call:  # pinned to one Hermes call: say where it happened
             items[-1].update(session_id=call['session_id'], session_title=call.get('session_title'), matched=True)
@@ -327,7 +329,7 @@ def build(status, events, session_id=None, now=None, catalogue=None, evidence=No
     return {'observed_at': now, 'state': state, 'reason': reason,
             'layers': layers(status, evidence),
             'today': today(events, now, sources) if events is not None else None,
-            'needs_you': needs_you(status.get('attention'), catalogue, pinned, targets),
+            'needs_you': needs_you(status.get('attention'), catalogue, pinned, targets, context.get('matches')),
             # Activity is unknown (None) when events or the native record file are unavailable.
             'activity': activity(events, session_id, now, context, marks) if native else None,
             'sessions_today': sessions_today(calls, matched, titles, now, by_id) if native else None,

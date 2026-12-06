@@ -46,6 +46,7 @@
 !/src/hermes_safeagents/finding_titles.json
 !/src/hermes_safeagents/overview.py
 !/src/hermes_safeagents/context.py
+!/src/hermes_safeagents/locate_match.py
 !/src/hermes_safeagents/judge_adapter.py
 !/src/hermes_safeagents/managed_monitor.py
 !/src/hermes_safeagents/observation.py

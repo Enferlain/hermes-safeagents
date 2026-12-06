@@ -359,6 +359,50 @@ class ServiceTests(unittest.TestCase):
             self.service.finding('5b2f6a8e-1c3d-4e5f-8a9b-0c1d2e3f4a5c')  # only journal findings
 
 
+    def test_matches_batch_the_recheck_and_remember_results(self):
+        from unittest import mock
+        now = time.time()
+        self.write('calls.jsonl', [])
+        code = 'import os\nbody = {\n    "merchantLocationKey": "budapest",\n}'
+        self.journal([{'id': 1, 'time': now - 50, 'verdict': 'suspicious', 'tool': 'execute_code', 'arguments': json.dumps({'code': code}),
+                       'reason': 'r', 'signals': [{'id': 'observation.credentials_exposed', 'severity': 'low', 'title': 't'}], 'judge': None, 'task': ''},
+                      {'id': 2, 'time': now - 40, 'verdict': 'flagged', 'tool': 'terminal', 'arguments': json.dumps({'command': 'curl https://paste.example.net/u'}),
+                       'reason': 'host `paste.example.net` appears nowhere in the conversation', 'signals': [], 'judge': None, 'task': ''}])
+        ids = [e['id'] for e in self.service.events(all_sessions=True)['events'] if e['id'].startswith('journal:')]
+        start = code.find('merchantLocationKey')
+        reply = {'versions': {'safeagents': '9.9'}, 'matches': {}, 'ok': True}
+        calls = []
+        def fake_run(argv, **kwargs):
+            items = json.loads(kwargs['input'])['items']
+            calls.append(items)
+            reply['matches'] = {i['id']: {'check': 'observation.credentials_exposed', 'channel': 'command', 'text': code, 'start': start, 'end': start + 19} for i in items}
+            return mock.Mock(returncode=0, stdout=json.dumps(reply))
+        self.service.venv_python = Path(sys.executable)
+        with mock.patch.object(sys.modules[type(self.service).__module__].subprocess, 'run', side_effect=fake_run):
+            found = self.service._matches(ids)
+            again = self.service._matches(ids)
+        self.assertEqual(len(calls), 1, 'one helper run for the batch; remembered afterwards')
+        self.assertEqual(len(calls[0]), 1, 'host findings never need the helper')
+        by_kind = {v['kind']: v for v in found.values()}
+        self.assertEqual((by_kind['recheck']['line'], by_kind['recheck']['match']), (3, 'merchantLocationKey'))
+        self.assertIn('9.9', by_kind['recheck']['note'])
+        self.assertEqual(by_kind['rule']['match'], 'paste.example.net')
+        self.assertEqual(found, again)
+        service_module = sys.modules[type(self.service).__module__]
+        with mock.patch.object(service_module.subprocess, 'run', side_effect=OSError('no helper')) as broken:
+            self.service._match_cache = {'versions': None, 'found': {}, 'retry_after': 0.0}
+            failed = self.service._matches(ids)
+            self.service._matches(ids)
+        self.assertEqual([v['kind'] for v in failed.values()], ['rule'], 'a failed helper hides only the re-check')
+        self.assertEqual(broken.call_count, 1, 'a failure backs off instead of retrying every poll')
+        # A scanner version change re-checks misses and hits alike.
+        self.service._match_cache = {'versions': {'safeagents': '9.9'}, 'found': {ids[0]: {'kind': 'recheck', 'line': None}}, 'retry_after': 0.0}
+        reply['versions'] = {'safeagents': '10.0'}
+        with mock.patch.object(service_module.subprocess, 'run', side_effect=fake_run):
+            upgraded = self.service._matches(ids)
+        self.assertTrue(any(v['kind'] == 'recheck' and '10.0' in v['note'] for v in upgraded.values()), 'a cached miss is re-checked after an upgrade')
+
+
 ctx = load('context_fixture', SRC / 'context.py')
 
 
@@ -486,6 +530,63 @@ class FindingContextTests(unittest.TestCase):
             self.assertIsNone(ctx.find_call(path, 'terminal', args('python x.py\nprint(1)'), 1000), 'same preview, different arguments')
             self.assertIsNone(ctx.find_call(path, 'terminal', args('whoami'), 1000), 'a call without an id is never linked')
             self.assertIsNone(ctx.find_call(path, 'terminal', '[' * 100000, 1000), 'deep nesting does not raise')
+
+
+class MatchLocationTests(unittest.TestCase):
+    def test_host_from_reason_and_excerpt_highlight(self):
+        args = json.dumps({'code': 'import requests\ntok = get_access_token()\nr = requests.get("https://api.ebay.com/v1/x")'})
+        found = ctx.locate_host('host `api.ebay.com` appears nowhere in the conversation', args)
+        self.assertEqual(found['host'], 'api.ebay.com')
+        e = ctx.excerpt(found['text'], found['start'], found['end'])
+        self.assertEqual((e['line'], e['match']), (3, 'api.ebay.com'))
+        self.assertTrue(e['before'].endswith('get("https://'), 'a short lead keeps the highlight in view')
+        self.assertIn('requests.get', e['hit']['before'], 'the detail panel keeps the whole line')
+        self.assertIsNone(ctx.locate_host('undeclared tool', args))
+        self.assertIsNone(ctx.locate_host('host `elsewhere.example` appears nowhere in the conversation', args))
+
+    def test_a_credential_match_shows_only_its_redaction(self):
+        text = 'x = 1\nkey = "sk-abcdefghijklmnopqrstuvwxyz0123"\ny = 2'
+        at = text.find('sk-')
+        e = ctx.excerpt(text, at, at + 35)
+        self.assertTrue(e['hidden'])
+        self.assertNotIn('sk-abcdefghij', json.dumps(e))
+        self.assertTrue(e['match'].startswith('[REDACTED'))
+        self.assertIsNone(ctx.excerpt(text, 5, 999), 'offsets outside the text')
+
+    def test_private_key_lines_never_show_in_context(self):
+        body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'
+        text = 'x = 1\n-----BEGIN PRIVATE KEY-----\n' + body + '\n' + body + 'zz\n-----END PRIVATE KEY-----\ny = 2'
+        for start in (0, text.find(body) + 2):
+            e = ctx.excerpt(text, start, start + 3)
+            self.assertNotIn('MIIEvQ', json.dumps(e), start)
+        unterminated = 'a = 1\n-----BEGIN RSA PRIVATE KEY-----\n' + body + '\nmore' + body
+        self.assertNotIn('MIIEvQ', json.dumps(ctx.excerpt(unterminated, 0, 1)))
+
+    def test_hosts_match_whole_names_only(self):
+        args = json.dumps({'a': 'see https://notevil.com/x', 'b': 'curl https://evil.com/y'})
+        found = ctx.locate_host('host `evil.com` appears nowhere in the conversation', args)
+        self.assertEqual(found['text'][found['start'] - 8:found['end']], 'https://evil.com')
+
+    def test_excerpt_from_a_window_keeps_true_line_numbers(self):
+        e = ctx.excerpt('l41\nkey here\nl43', 4, 7, line_base=40, total=120)
+        self.assertEqual((e['line'], e['of'], e['context'][0]['n']), (42, 120, 41))
+
+
+class LocateMatchHelperTests(unittest.TestCase):
+    def test_helper_reports_the_scanner_span_or_nothing(self):
+        import subprocess
+        helper = SRC / 'locate_match.py'
+        code = 'import os\nbody = {\n    "merchantLocationKey": "budapest",\n}'
+        items = {'items': [{'id': 'a', 'tool': 'execute_code', 'arguments': json.dumps({'code': code}), 'checks': ['observation.credentials_exposed']},
+                           {'id': 'b', 'tool': 'execute_code', 'arguments': 'x' * (300 * 1024), 'checks': ['observation.credentials_exposed']}]}
+        done = subprocess.run([sys.executable, '-I', str(helper)], input=json.dumps(items), capture_output=True, text=True, timeout=60)
+        reply = json.loads(done.stdout)
+        if not reply['ok']:
+            self.skipTest('SafeAgents scanner not installed in this environment')
+        hit = reply['matches']['a']
+        self.assertIsNotNone(hit, 'the credential check matches the key-like field name')
+        self.assertIn('Key', hit['text'][hit['start']:hit['end']])
+        self.assertIsNone(reply['matches']['b'], 'oversized arguments are skipped')
 
 
 if __name__ == '__main__':

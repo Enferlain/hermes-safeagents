@@ -641,6 +641,95 @@ class SecurityService:
                                 'detail': 'Available.' if healthy else 'Capture records unavailable or invalid.'}] + health,
                 'subsystems': subsystems, 'counts': counts, 'pending': []}
 
+    def _journal_index(self):
+        """{journal finding id: record}, cached per journal file state (records are append-only)."""
+        try:
+            state = tuple((p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else None
+                          for p in (self.repo_root / 'trial' / n for n in ('journal.jsonl', 'local-journal.jsonl')))
+        except OSError:
+            return {}
+        cached = getattr(self, '_journal_index_cache', None)
+        if cached and cached[0] == state:
+            return cached[1]
+        index = {}
+        for name in ('journal.jsonl', 'local-journal.jsonl'):
+            path = self.repo_root / 'trial' / name
+            path_hash = hashlib.sha256(str(path).encode()).hexdigest()[:12]
+            try:
+                for row in self._read(name, journal=True):
+                    if type(row.get('id')) is int and row['id'] >= 0:
+                        index[journal_id(path_hash, row['id'], row)] = row
+            except (OSError, ValueError, UnicodeError, TypeError, SecurityError):
+                continue
+        self._journal_index_cache = (state, index)
+        return index
+
+    MATCH_HELPER_TIMEOUT_S = 10
+    MATCH_RETRY_S = 600
+
+    def _matches(self, ids):
+        """{finding id: excerpt} for where each finding matched: an unfamiliar-host finding by the host its
+        own reason names; a scanner finding by re-running the installed checks on the call (one helper
+        process in the trial environment per batch of new ids; at most one at a time). Results are kept per
+        finding; re-check results and re-check misses are dropped when the scanner version changes; a
+        failed helper run backs off for MATCH_RETRY_S. Anything else, or any failure, is simply absent."""
+        if os.environ.get('HERMES_SAFEAGENTS_PREVIEWS', '1') == '0' or not self.profile_allowed:
+            return {}
+        reader, rows = _sibling('context'), self._journal_index()
+        cache = self.__dict__.setdefault('_match_cache', {'versions': None, 'found': {}, 'retry_after': 0.0})
+        lock = self.__dict__.setdefault('_match_lock', threading.Lock())
+        out, batch = {}, []
+        for fid in dict.fromkeys(ids):
+            row = rows.get(fid)
+            if row is None:
+                continue
+            if fid in cache['found']:
+                if cache['found'][fid].get('line') is not None:
+                    out[fid] = cache['found'][fid]
+                continue
+            host = reader.locate_host(row.get('reason'), row.get('arguments'))
+            if host:
+                found = reader.excerpt(host['text'], host['start'], host['end'])
+                if found:
+                    found.update(kind='rule', flagged=host['host'], note=f"{host['host']} isn't mentioned anywhere in the chat")
+                    out[fid] = found
+                cache['found'][fid] = found or {'kind': 'rule', 'line': None}
+                continue
+            checks = [s['id'] for s in row.get('signals') or [] if isinstance(s, dict) and isinstance(s.get('id'), str)]
+            if checks and isinstance(row.get('arguments'), str):
+                batch.append({'id': fid, 'tool': row.get('tool'), 'arguments': row['arguments'], 'checks': checks})
+            else:
+                cache['found'][fid] = {'kind': 'none', 'line': None}
+        if not batch or not self.venv_python.is_file() or time.time() < cache['retry_after'] or not lock.acquire(blocking=False):
+            return out
+        try:
+            try:
+                result = subprocess.run([str(self.venv_python), '-I', str(self.package_root / 'locate_match.py')],
+                                        input=json.dumps({'items': batch}), capture_output=True, text=True,
+                                        timeout=self.MATCH_HELPER_TIMEOUT_S, cwd=self.repo_root, check=False)
+                reply = json.loads(result.stdout[:32 * 1024 * 1024] or '{}') if result.returncode == 0 else {}
+            except (OSError, ValueError, subprocess.SubprocessError):
+                reply = {}
+            if reply.get('ok') is not True:
+                cache['retry_after'] = time.time() + self.MATCH_RETRY_S  # no scanner, timeout or crash: back off
+                return out
+            versions = reply.get('versions')
+            if versions != cache['versions']:
+                cache['found'] = {k: v for k, v in cache['found'].items() if v.get('kind') in ('rule', 'none')}
+                cache['versions'] = versions
+            for item in batch:
+                hit = (reply.get('matches') or {}).get(item['id'])
+                found = reader.excerpt(hit.get('text'), hit.get('start'), hit.get('end'), line_base=hit.get('line_base') or 0,
+                                       total=hit.get('lines')) if isinstance(hit, dict) else None
+                if found:
+                    found.update(kind='recheck', check=hit.get('check'),
+                                 note='re-checked with the installed SafeAgents rules' + (f" ({versions.get('safeagents')})" if isinstance(versions, dict) and versions.get('safeagents') else ''))
+                    out[item['id']] = found
+                cache['found'][item['id']] = found or {'kind': 'recheck', 'line': None}
+        finally:
+            lock.release()
+        return out
+
     def _journal_targets(self, reader):
         """{journal finding id: redacted preview of its arguments}, for /overview only: /events and the CLI
         report stay metadata-only. Cached per journal file state; any read problem yields no previews."""
@@ -690,6 +779,8 @@ class SecurityService:
                 self._safe_path(db_path)
                 context = dict(reader.read(db_path, identifier(session_id), [identifier(session_id)] + today_ids), enabled=True)
                 context['targets'] = self._journal_targets(reader)
+                open_ids = [e.get('id') for e in ((status.get('attention') or {}).get('events') or []) if isinstance(e, dict)][:20]
+                context['matches'] = self._matches(open_ids)
             except (OSError, ValueError):
                 context = {'enabled': False}
         return overview.build(status, events, session_id=identifier(session_id), context=context,
@@ -1212,7 +1303,7 @@ class SecurityService:
         # Content-bound ids never change, so a found detail is cached (bounded); the pane fetches it once.
         cache = self.__dict__.setdefault('_finding_cache', {})
         if event_id in cache:
-            return cache[event_id]
+            return dict(cache[event_id], match=self._matches([event_id]).get(event_id))
         reader = _sibling('context')
         _, want_hash, want_index = event_id.split(':')[:3]
         for name in ('journal.jsonl', 'local-journal.jsonl'):
@@ -1253,7 +1344,8 @@ class SecurityService:
                         'judge': {'outcome': outcome, 'consulted': outcome is not None, 'reason': reader.reason_text(judge)},
                         'request': {'text': call['request'], 'source': 'conversation'} if call and call.get('request')
                         else {'text': reader.proxy_request(row.get('task')), 'source': 'proxy_context'},
-                        'conversation': call}
+                        'conversation': call,
+                        'match': self._matches([event_id]).get(event_id)}
                 if len(cache) >= 64:
                     cache.pop(next(iter(cache)))
                 cache[event_id] = detail

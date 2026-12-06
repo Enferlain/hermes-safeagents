@@ -216,3 +216,9 @@ A finding is pinned to a call only when the tool matches, Hermes dispatched the 
 - the Hermes conversation it belongs to.
 
 The conversation is found in every session by the same tool and identical arguments (compared as data) near that time. When no single call matches, the panel says so. The endpoint is `GET /finding/{id}`. It is off with `HERMES_SAFEAGENTS_PREVIEWS=0`, and `/events` stays argument-free.
+
+**Where a finding matched (finding-match).** Cards show the flagged line with the flagged part highlighted.
+- **Unfamiliar-host findings:** the line comes from SafeAgents' own reason, which names the host.
+- **Scanner findings:** SafeAgents does not save where the scanner matched, so the plugin re-runs the same installed checks on the saved call. It uses one short helper process in the trial environment and remembers the result per finding and SafeAgents version. This shows where today's rules match.
+- **Redaction:** a match that is itself a secret shows only as its redaction marker.
+- **Detail panel:** it shows the lines around the match.

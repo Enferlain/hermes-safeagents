@@ -2191,3 +2191,20 @@ test('short values have no copy buttons: they are selectable', () => {
   const h = overviewHarness(overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], target: 'curl -d @n https://x' }] } }));
   assert.equal(h.nodes(h.draw()).filter(n => n.type === 'copy-button').length, 0);
 });
+
+test('cards show the flagged line with the flagged part highlighted, or keep the preview', () => {
+  const match = { line: 10, of: 54, before: '"', match: 'merchantLocationKey', after: '": "budapest",', hidden: false, kind: 'recheck', note: 're-checked with the installed SafeAgents rules (0.2.0)',
+    context: [{ n: 9, text: 'a' }, { n: 10, text: '"merchantLocationKey": "budapest",' }], hit: { before: '    "', match: 'merchantLocationKey', after: '": "budapest",' } };
+  const h = overviewHarness(overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], target: 'tok = x', match }] } }));
+  const tree = h.draw();
+  const box = h.nodes(tree).find(n => n.props?.['aria-label'] === 'Where it matched');
+  assert.ok(box);
+  assert.ok(h.nodes(box).some(n => n.type === 'mark' && n.props.children === 'merchantLocationKey'));
+  assert.match(visibleText(box), /line 10/);
+  assert.match(visibleText(box), /Flagged: merchantLocationKey · re-checked/);
+  assert.doesNotMatch(visibleText(tree), /tok = x/, 'the match replaces the guessed preview');
+  const hidden = overviewHarness(overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], match: { ...match, match: '[REDACTED:api_key]', hidden: true } }] } }));
+  assert.match(visibleText(hidden.draw()), /itself credential-like, so it stays redacted/);
+  const plain = overviewHarness(overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], target: 'tok = x', match: null }] } }));
+  assert.match(visibleText(plain.draw()), /tok = x/, 'no match: the preview stays');
+});

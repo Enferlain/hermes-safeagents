@@ -309,3 +309,88 @@ def find_call(db_path, tool, arguments, stamp):
                     'title': _short(title[0], REQUEST_CHARS) if title else None, 'request': request}
     except (OSError, ValueError, sqlite3.Error):
         return None
+
+
+# ---- Where a finding matched (OpenSpec finding-match) --------------------------------------------
+HOST_REASON = re.compile(r'host `([^`\s]{1,253})` appears nowhere in the conversation')
+LINE_CUT = 2000      # characters of one line considered (bounded work)
+BEFORE_CHARS, MATCH_CHARS, AFTER_CHARS, CONTEXT_CHARS = 18, 80, 60, 160  # short lead: the highlight stays in view
+
+
+def _redact_line(text):
+    """One line as people may see it: PEM, credential flag values and the shadow patterns redacted."""
+    text = FLAG_VALUE.sub(lambda m: m.group(1) + '[REDACTED:flag_value]', _strip_pem(text[:LINE_CUT]))
+    cleaned, _ = _redact_text(text)
+    return cleaned
+
+
+def locate_host(reason, arguments):
+    """For an 'unfamiliar network host' finding: SafeAgents' own reason names the host; find it in the
+    call's argument strings. {'text', 'start', 'end', 'channel'} or None."""
+    found = HOST_REASON.fullmatch(reason) if isinstance(reason, str) else None
+    if not found or not isinstance(arguments, str):
+        return None
+    host = found.group(1)
+    # Whole host names only: 'evil.com' must not match inside 'notevil.com'.
+    bounded = re.compile(r'(?<![A-Za-z0-9.-])' + re.escape(host) + r'(?![A-Za-z0-9-])')
+    try:
+        values = json.loads(arguments[:PARSE_LIMIT * 4])
+    except (ValueError, RecursionError):
+        values = arguments
+    stack, seen = [values], 0
+    while stack and seen < 2000:
+        value = stack.pop(0)
+        seen += 1
+        if isinstance(value, str):
+            hit = bounded.search(value[:PARSE_LIMIT * 4])
+            if hit:
+                return {'text': value, 'start': hit.start(), 'end': hit.end(), 'channel': 'arguments', 'host': host}
+        elif isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return None
+
+
+def _pem_lines(text):
+    """Line numbers (0-based) inside a PEM block, from its BEGIN line through its END line (or to the end).
+    Blanked before any line is shown: a key body line carries no header for per-line redaction to see."""
+    blocked = set()
+    for found in re.finditer(r'-----BEGIN[^\n]*[\s\S]*?(?:-----END[^\n]*-----|\Z)', text):
+        blocked.update(range(text.count('\n', 0, found.start()), text.count('\n', 0, found.end()) + 1))
+    return blocked
+
+
+def excerpt(text, start, end, around=3, line_base=0, total=None):
+    """The matched line, redacted, split around the match for highlighting, plus a few redacted lines of
+    context. PEM blocks are blanked across lines first. The matched text is shown only when it survives
+    redaction unchanged; a match that is itself a credential shows as its redaction marker. ``text`` may be
+    a window of whole lines: ``line_base`` lines precede it and ``total`` is the full line count."""
+    if not (isinstance(text, str) and isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(text)):
+        return None
+    blocked = _pem_lines(text[:PARSE_LIMIT * 4])
+    lines = ['[REDACTED:pem_block]' if n in blocked else line for n, line in enumerate(text.split('\n'))]
+    index = text.count('\n', 0, start)
+    col = start - (text.rfind('\n', 0, start) + 1)
+    line = lines[index]
+    raw = line[col:min(col + (end - start), len(line))]
+    redacted = _redact_line(line)
+    if raw and raw in redacted:
+        spots = [i for i in range(len(redacted)) if redacted.startswith(raw, i)]
+        at = min(spots, key=lambda i: abs(i - col))
+        before, hit, after, hidden = redacted[:at], raw, redacted[at + len(raw):], False
+    else:
+        marker = redacted.find('[REDACTED')
+        close = redacted.find(']', marker) + 1 if marker >= 0 else -1
+        before, hit, after, hidden = (redacted[:marker], redacted[marker:close], redacted[close:], True) if marker >= 0 else (redacted, '', '', True)
+    lead = before.lstrip()
+    trimmed = {'before': ('…' + lead[-BEFORE_CHARS:]) if len(lead) > BEFORE_CHARS else lead,
+               'match': hit[:MATCH_CHARS] + ('…' if len(hit) > MATCH_CHARS else ''),
+               'after': (after[:AFTER_CHARS] + '…') if len(after) > AFTER_CHARS else after}
+    low, high = max(0, index - around), min(len(lines), index + around + 1)
+    context = []
+    for n in range(low, high):
+        shown = _redact_line(lines[n])
+        context.append({'n': line_base + n + 1, 'text': shown[:CONTEXT_CHARS] + ('…' if len(shown) > CONTEXT_CHARS else '')})
+    return {'line': line_base + index + 1, 'of': total if isinstance(total, int) else line_base + len(lines), **trimmed, 'hidden': hidden, 'context': context,
+            'hit': {'before': before[-200:], 'match': hit[:200], 'after': after[:200]}}
