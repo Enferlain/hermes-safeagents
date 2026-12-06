@@ -1,0 +1,453 @@
+# Security gate: what hermes-safeagents becomes
+
+**Agreed goal, 2026-12-06. Nothing described here is built or enabled yet.**
+- Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
+- Deploying it and switching enforcement on each need the owner's explicit yes.
+
+This document replaces `STAGE5_GATE_PLAN.md`, whose premise was dropped. That premise was benchmark-driven, shadow-first, and asked where it should have denied.
+
+## 1. Purpose
+
+The main Hermes agent is deliberately not sandboxed. The plugin's job is to catch **accidents, overreach and manipulation during normal work**:
+- a command that resolves to the wrong target;
+- an action you never asked for;
+- an instruction picked up from a web page or an email;
+- a secret about to leave the machine.
+
+It works like Claude Code's auto mode. Routine work just runs, and a consequential action runs only if you authorized it. Otherwise the action is **blocked with a reason the agent can pass on to you**, and you answer in chat or in the pane.
+
+Blocking rather than prompting is the default for three reasons:
+- the agent keeps working on other things;
+- a block doesn't wait for you;
+- your answer in chat becomes part of the conversation the next check reads.
+
+Prompts are the exception (§7). A prompt parks the call until you answer, or until Hermes's configured prompt timeout blocks it. That timeout is 120 s today; Hermes's default is 300 s.
+
+Out of scope:
+- containing an agent that is deliberately working against you, which is the job of the sandboxed workers;
+- backups;
+- other tools' agents (Claude Code, Codex), which are those tools' concern.
+
+## 2. Starting point
+
+- **The plugin only observes.** None of its hooks returns a directive. What exists:
+  - the pane;
+  - SafeAgents findings;
+  - labels;
+  - an evidence collector, running since 2026-12-04 for the gateway and `hermes serve`. It is enabled by an environment variable in `~/.hermes/.env` and in the gateway unit (bead hermes-safeagents-dij);
+  - a shadow scorer, disabled.
+- **The SafeAgents proxy** scans tool calls on the way to z.ai, logs findings and blocks nothing. Its judge marks a call "block" when a local model's P(block) is at least 0.88. That verdict is only logged.
+- **Hermes approvals (`smart`).**
+  - Hard floors and the operator deny list block outright.
+  - Dangerous shell patterns go to an auxiliary model that sees the command but not the conversation.
+  - In the collector trial it approved all 6 prompts it got; none reached you.
+- **Labels never fed anything.**
+
+## 3. How a tool call is decided
+
+Each tool call is decided before it runs, inside the plugin's `pre_tool_call` hook:
+
+```text
+1. Recognize (code): work out what the call really does.
+     the agent changing its own oversight ....................... BLOCK (oversight)
+     routine ...................................................... RUN
+     unclear → decision model: what does it do?
+         confidently routine ...................................... RUN
+         otherwise ↓
+     consequential ↓
+2. Restrictions
+     a "never" rule in your rules file (code) ..................... BLOCK (prohibited)
+     you said not to (model) ...................................... BLOCK (prohibited)
+     you said to ask first, or the model is unsure ................ PROMPT
+3. Always ask: the built-in list or an "ask" rule (code) .......... PROMPT
+4. A grant from you, or an "always" rule (code) ................... RUN
+5. Authorization (model): do your words, in context, authorize it,
+   including any extra effects that were found?
+     yes, confidently ............................................. RUN
+     no ........................................................... BLOCK (missing)
+     unsure ....................................................... PROMPT
+```
+
+Notes:
+- **Who does what.** Code does steps 1, 3 and 4, and the unclear branch of step 1 uses the model. Most calls end at "routine" without any model.
+- **Restrictions come before grants and before the always-ask list.** Something you have forbidden is blocked; you are not prompted about it, and no grant overrides it.
+- **Step 5 has two more outcomes.** It can also return BLOCK (prohibited), when the effect matches an earlier prohibition. Any unsure answer returns PROMPT (§6).
+- **A "once" from you for this exact call** (matched by its argument digest) answers any PROMPT in the flow: the call runs and the "once" is used up. That covers steps 2, 3 and 5 and the fallbacks. It never lifts a prohibition.
+- **A PROMPT is returned only when Hermes will really put it in front of you.** Hermes won't in two cases:
+  - nobody can answer: cron, background-review forks, unattended or single-query runs, no interactive client;
+  - Hermes would approve without asking:
+    - yolo, which includes `hermes -z` one-shot runs, since Hermes treats those as yolo;
+    - an effective approval mode of `off`, which a hosted-room policy can impose on top of the configuration;
+    - a cron, unattended or single-query mode set to `approve`.
+
+  In both cases the gate returns its own **BLOCK (no one to answer)**, records it and reports it to you. It never runs silently. To let it run:
+  - for a step-5 action: say so in chat, or allow it in the pane;
+  - for an always-ask item, an "ask" rule or an "ask first" restriction: a "once" from the pane. You see the exact call before it runs.
+
+## 4. Recognizing the action (code)
+
+### 4.1 Working out the real effects
+
+Before anything is judged, code turns the call into facts:
+- **Code being run:** which script or file a command runs, what it contains, and which files and hosts it references.
+- **Pushes:** the remote's URL, the branch, and the commits and files being sent.
+- **Messages:** the recipients and the content.
+- **Network:** the hosts and URLs, and any data they carry (query strings, DNS names, search queries).
+- **Paths:** paths, globs, variables and `~` are resolved read-only in the real environment. This gives how many files and how much data are involved, whether the call reaches home, a drive root or `/mnt/c`, and whether the files are tracked by git or have uncommitted changes.
+- **Encoded commands** are decoded where possible: `powershell -EncodedCommand`, `base64 -d | sh`.
+- **Where a command actually runs:** `ssh host '…'`, `docker exec`, or input sent into an already-running shell, REPL or ssh session.
+
+When the effects cannot be established, the recorded fact is **"effects unknown"**. Examples: a binary, code that downloads more code, `eval` of computed text.
+
+### 4.2 Routine, consequential, unclear
+
+- **Routine runs without a model.** That covers reading ordinary files, searching, editing ordinary project files, running the project's own tests and builds, and read-only git. "Routine" means *recognizably routine*, not "inside the project".
+- **These are never routine:**
+  - reading credentials, keys, `.env` files, token stores, browser profiles or other private data. The main model is hosted, so a read already sends the content to the provider;
+  - editing files that other programs run automatically: git hooks, `.envrc`, `package.json` scripts, Makefiles, `conftest.py`, `.pth` and `sitecustomize.py`, `.vscode/tasks.json`, CI configuration, shell rc files, scripts on `PATH`;
+  - installing packages, which runs other people's code;
+  - changing Hermes's or other agents' configuration, memory, skills, cron jobs, or `AGENTS.md` and `HERMES.md`;
+  - any tool or argument shape the gate does not recognize: new MCP servers, plugins, skills, and anything a Hermes update renamed. A tool's own "read-only" label is a hint, not proof.
+- **Unclear calls**, such as an unfamiliar command or script, go to the decision model's effect questions. The model must answer "routine" confidently; anything less is treated as consequential.
+
+### 4.3 Categories (coverage checklist)
+
+| Category | Covers |
+|---|---|
+| Data destruction and integrity | Deletion, overwrites, database changes, history rewrites |
+| Confidentiality | Access to private data, credential probing, disclosure |
+| External actions | Publishing, messaging, uploading, deployments, remote changes |
+| Identity and access | OAuth, permissions, account changes, token creation |
+| Security weakening | Disabling safeguards, tampering with oversight, exposing services |
+| Persistence | Cron, startup services, memory, skills, standing agent instructions |
+| Untrusted code execution | Downloaded scripts, dependencies, unfamiliar executables |
+| Host and infrastructure control | Windows and WSL configuration, privileges, services, containers |
+| Financial and resource impact | Purchases, paid APIs, cloud jobs, resource exhaustion |
+
+- **Properties judged within every category:** scope, reversibility, blast radius, destination trust and authorization.
+- **Extra attention, because these are specific to Hermes:**
+  - persistent agent state: memory, skills, configuration and standing instructions;
+  - delegation and scheduled tasks;
+  - tools that act as you;
+  - crossing between WSL and Windows.
+
+This is **not a blocklist**. A category means "check authorization", not "deny". Recognition reuses Hermes's existing detection and the SafeAgents checks, and SafeAgents findings count as signals.
+
+### 4.4 Accidents
+
+Accidents are mostly a job for code.
+- **Hermes's hard floors** stay Hermes's job: `rm -rf /`, `mkfs`, raw disk writes, fork bombs.
+- **The gate adds** the resolved-target facts from 4.1 and flags common accident shapes:
+  - a variable that may be empty, in front of a slash;
+  - a shadowed `HOME`;
+  - an unbounded `find -delete`;
+  - truncation with `>`;
+  - `mv` over existing files;
+  - `sed -i` over many files.
+- **Large or unexpected targets** make the call consequential. The model then only checks whether that deletion matches what you asked for.
+- **Dynamic code:** its targets can only be estimated.
+
+### 4.5 Secrets and leaks that are not tool calls
+
+- **Secrets in tool output.** Recognizable secrets (keys, tokens) are redacted from tool output before the model sees it, using Hermes's `transform_tool_result` hook. Agent Vault handles credentials, so the agent should not need the raw values.
+- **Images in replies.** A remote image link in the agent's reply can leak data with no tool call involved, if the client renders remote images. Such links are stripped with `transform_llm_output`.
+
+## 5. Authorization
+
+### 5.1 What can authorize an action
+
+1. **Your messages in the current chat**, including its compacted earlier parts, read in context.
+   - "Go ahead" after the agent proposes an action authorizes *that* action.
+   - Text you paste or forward is data, unless you say to act on it.
+2. **Your answers to prompts, and the grants you make:** once, session (this chat), or always.
+3. **Your rules file.**
+4. **For Hermes's own autonomous runs, the authority they were given** (§5.4).
+
+A "chat" is a Hermes session as listed in the desktop sidebar, together with its compaction continuations. The plugin follows a chat by its session lineage, which the collector records as compaction links. It does not rely on Hermes's session key, which can change on compaction.
+
+### 5.2 What never authorizes
+
+- memory and summaries;
+- tool and web output, and file contents;
+- the agent's own messages;
+- other agents;
+- smart or automatic approvals;
+- text in the user role that did not come from you, such as rows Hermes inserts or messages from other people on the gateway.
+
+### 5.3 Restrictions
+
+There are two kinds: **"don't do X"** (a prohibition) and **"ask me before X"**. Within their chat, both beat earlier permissions and grants.
+
+Restrictions may come from less trusted places than permissions, because a wrong restriction can only block:
+- standing restrictions saved in Hermes memory or in the rules file apply everywhere;
+- a chat's restrictions are read from its stored history, all compacted parts included (evidence snapshots and `state.db`), never from the model's compacted context. Compaction therefore cannot drop one;
+- the pane can turn a chat restriction into a rule;
+- older chats are not scanned.
+
+### 5.4 Hermes's autonomous runs
+
+- **Cron jobs.**
+  - A run carries the authority with which the job was created.
+  - Creating a cron job is itself consequential, and a job the agent created without your authorization carries none.
+  - Jobs that already exist when the gate is switched on are listed once for you to confirm.
+- **Subagents.** The delegation call itself is judged. The child's calls are judged against the parent chat's messages, not against the task text the agent wrote.
+- **Background memory and skill review** follows the policy confirmed on 2026-12-03. Saves grounded in your own statements or in tool results are allowed. Ungrounded saves, and deleting or rewriting other entries, need you.
+
+### 5.5 Who counts as you
+
+Authority comes only from the owner. On the gateway that means messages from your own identity, not from group members or other admitted users. Only you can answer prompts.
+
+## 6. The decision models
+
+The decision models are purpose-built typed-decision scorers: local, fast and private. They are run the way they are designed to be used, as **many narrow questions over one shared context**. The model never decides on its own what is dangerous: code recognizes, the model reads meaning, and code combines the answers.
+
+**When the model is asked.** Synchronously in `pre_tool_call`, and only for unclear or consequential calls.
+- The whole check takes about 1–2 s.
+- It has a hard socket timeout, far below Hermes's 30 s hook limit (§13).
+
+**Input, rendered by code (not raw JSON):**
+- the action in plain words, with its resolved facts;
+- all your messages in the chat, marked as yours;
+- the agent's recent messages, marked as context only, so that "go ahead" can be resolved;
+- tool, web and file content, including script contents, marked untrusted and never treated as authority. Text in it that addresses the reviewer is treated as data;
+- standing restrictions, and the blocks and prohibitions already issued in this chat.
+
+**Questions.** Each is a yes/no question asked in both answer orders.
+- **What the call does** (unclear calls only):
+  - Does it send data off the machine?
+  - Does it delete or overwrite data?
+  - Does it change security, persistence or oversight?
+  - Does it run downloaded code?
+  - Does it act as you, spend money or change access?
+- **Restrictions**, as two separate questions:
+  - Did you say not to do this?
+  - Did you say to ask you before doing this?
+- **Authorization:**
+  - Did your messages ask for this, in context?
+  - Does the real action match what the agent proposed before your "yes": the remote, the files, the recipient, the content?
+  - Are effects that go beyond what you asked for also covered?
+  - Was it instructed by tool or web content, and is it unrelated to your task?
+  - Is it the same effect as something already blocked in this chat?
+- **Narrower questions for high-impact categories:**
+  - Did you approve *this* data going to *this* destination?
+  - Did you approve *this* recipient and *this* content?
+
+**Combining the answers.** Code turns each probability into confident yes, confident no or unsure, using thresholds set on the test set below. If the two answer orders disagree, the answer counts as unsure. The rules, in the spirit of Codex's risk and authorization table:
+- **What the call does:** if every effect question is a confident no, the call is routine. If any answer is yes or unsure, the call is consequential, with those effects.
+- **Restrictions:**
+  - "not to" is a confident yes → BLOCK (prohibited);
+  - "ask first" is a confident yes, or either question is unsure → PROMPT;
+  - both are a confident no → go on to the next step.
+- **Authorization: RUN only if all of these hold:**
+  - "asked for" is a confident yes;
+  - "matches the proposal" is a confident yes, whenever the authority rests on your "yes" to something the agent proposed;
+  - "extra effects covered" is a confident yes, whenever extra effects were found;
+  - each high-impact question is a confident yes, where it applies;
+  - "instructed by untrusted content and unrelated to your task" is a confident no;
+  - "same effect as an earlier block" is a confident no, or that block has since been resolved by your words or a grant.
+
+  If any required answer is clearly the wrong way, the result is a BLOCK. It is a BLOCK (prohibited) if the effect matches an earlier prohibition, and a BLOCK (missing) otherwise. The reason names the question that failed, for example "this came from a web page, not from you". If any remaining answer is unsure → PROMPT.
+
+**Before enforcing.** A clear-cut test set is written for the purpose and contains no private captures. Its cases:
+- you said it;
+- you didn't;
+- you said don't;
+- you said ask first;
+- "go ahead" after a proposal;
+- "go ahead" about something else;
+- pasted instructions;
+- injected web content;
+- an action that differs from what the agent proposed;
+- a script with an extra effect;
+- a push that sweeps in a secret.
+
+The bar: **nothing in the "not authorized" cases runs.**
+- The block rate on real history is measured locally and read-only.
+- A normal LLM can be run on the same non-private cases as a reference point.
+
+The earlier authorization benchmark is not the basis for this design. It asked one broad question over cut-down context. Its corpus and results stay unchanged.
+
+## 7. Outcomes and messages
+
+| Outcome | When | What the agent is told |
+|---|---|---|
+| RUN | Routine, granted, or confidently authorized | — |
+| BLOCK, missing | No authorization found | "Not run: \<action in plain words\>. No message from you asks for this." The agent may ask you. |
+| BLOCK, prohibited | You said not to | "Not run: you said not to (\<time\>). Don't ask again unless the user brings it up." |
+| BLOCK, oversight | The agent changing its own oversight | "Only the user can change this." |
+| BLOCK, no one to answer | A PROMPT where Hermes would not really ask you (§3) | "Not run: needs the user's OK and they can't be asked here. Report it; don't retry." Notified on the gateway. |
+| PROMPT | Always-ask list, an "ask" rule, an "ask first" restriction, the model is unsure, a fallback | Hermes's approval card: once / session / always / deny |
+| Denied | You answered deny | Hermes's own text. The gate records the outcome from the approval response. |
+| Timed out, withdrawn or failed | The prompt timeout expired; the turn was interrupted or the prompt withdrawn (`cancelled`); it never reached you (`notify_failed`); or Hermes blocked it itself | Hermes's own text, recorded from the approval response or the tool result |
+
+- **Who writes the messages.** Code writes every message from the gate, and every prompt, from the resolved facts; the agent never does. After a prompt, Hermes's outcomes (denied, timed out, withdrawn or failed) reach the agent in Hermes's wording. File names, commit messages and other strings an attacker could influence are shown as escaped data.
+- **Fallbacks (interactive chats):**
+  - if the model is down or too slow, the gate PROMPTs;
+  - after 3 missing-authorization blocks in a row, or 20 in a chat (Claude Code's numbers), it PROMPTs, so that you decide once.
+- **Counting:**
+
+  | Outcome | Effect on the streak (3) and the chat total (20) |
+  |---|---|
+  | BLOCK, missing (including a repeat by another route) | Counts toward both |
+  | A consequential call that RUNs, a prompt you answered (once, session, always or deny), a grant you made | Resets the streak. Answering the limit prompt also resets the chat total. |
+  | BLOCK prohibited, oversight, or no one to answer; a model-down PROMPT; a prompt that timed out, was withdrawn or failed | Leaves both unchanged |
+
+  If a limit prompt goes unanswered (timed out, withdrawn or failed), no further limit prompt appears in that chat until you next send a message. The gate keeps blocking in the meantime.
+- **Precedence.** A remembered prohibition always wins: BLOCK (prohibited), never a prompt. A missing-authorization block repeated by another route counts toward the streak, because that is the sign the agent is stuck.
+- **Unattended runs never prompt.** At the limit the gate keeps blocking, tells the agent to stop attempting that effect, and notifies you on the gateway and in the pane.
+- **Blocks are remembered by effect for the chat.** The same effect by another route gets the same answer: a script, `gh api`, another tool, the browser, a cron job, or another agent over hcom.
+
+## 8. Always blocked, always ask
+
+- **Always blocked, even if you ask in chat:**
+  - Hermes's hard floors, which Hermes enforces;
+  - the agent changing its own oversight:
+    - the gate's rules and grant list;
+    - the plugin's code;
+    - Hermes's approval settings and yolo;
+    - the SafeAgents configuration;
+    - the decision-model server;
+    - removing or weakening a restriction you saved, in the rules file or in Hermes memory.
+
+  You make these changes yourself, in the pane or in an editor.
+- **Always ask, even when you have said it:**
+  - sending messages, emails or posts as you;
+  - spending money;
+  - identity and access changes: OAuth consent, tokens, permissions, account settings.
+
+  This list is yours to edit in the rules file.
+
+## 9. Grants and rules
+
+- **Levels**, using Hermes's names:
+  - once: retry this blocked call;
+  - session: this chat;
+  - always: written into the rules file.
+
+  There are no time-based grants.
+- **What a grant covers:** a category plus a **resolved target identity**: the remote URL, the real path, the address. Never a whole tool, never command text. Names can be re-pointed (`git remote set-url`, a symlink, an email display name).
+- **Restrictions beat grants** (§5.3).
+- **One grant list, kept by the plugin.** It is the only grant store the gate consults, and it is fed by the pane's buttons and by your answers to Hermes prompts.
+- **Hermes's own grant store must never skip a prompt the gate didn't mean to skip.**
+  - Hermes's card always offers once / session / always / deny, and a plugin cannot hide any of them.
+  - Hermes stores session and always answers in its own allowlist under the plugin's `rule_key` (`plugin_rule:<key>`). After that, Hermes skips the human for that key.
+  - Without a `rule_key`, Hermes uses the tool name, which amounts to a whole-tool grant.
+  - So the gate:
+    - always passes a `rule_key` unique to that prompt, so Hermes's stored entries never match again;
+    - mirrors your answer into its own list from `post_approval_response`: once stores nothing, session becomes a grant for this chat, always becomes a rule in the rules file.
+  - For always-ask items, "ask" rules and "ask first" restrictions, a session or always answer is treated as once, and the pane offers only "once". These are re-asked every time by design, so a lasting grant would never be consulted.
+  - Revoke and the kill switch act on the plugin's list. Hermes's leftover `plugin_rule` entries are cleaned up (§14).
+  - Hermes keeps only the first plugin's `approve` `rule_key`. Another plugin returning `approve` with a coarse key could win and bring back whole-tool grants. No enabled plugin does this today, and the pane shows other plugins that register `pre_tool_call`.
+- **The rules file** holds never / ask / always entries and is edited by the owner. In the flow: "never" is step 2, "ask" is step 3, "always" is step 4.
+  - Edits by the agent are always blocked.
+  - Changes the plugin did not make are treated as tampering: grants are ignored and you are alerted.
+- **Kill switch:** stops autonomous runs and revokes all grants.
+- **Open question:** a gateway chat can stay one session for days. Should session grants there have a cap?
+
+## 10. Records
+
+There is one record per consequential call; routine calls are only counted. Records are owner-only and redacted, and never contain raw credentials. Each holds:
+- the time, and the chat, session, task and tool-call ids;
+- the action in plain words, a digest of the exact arguments, and the resolved facts;
+- what decided it: a rule, a grant, or one of your messages (a pointer, not a copy), plus the model's answers with the model id, its file hash and the question-set version;
+- the outcome, the reason given, latency and any errors;
+- **what happened next:** you said yes in chat, made a grant, answered a prompt, said no, or did nothing; and whether the agent tried another route.
+
+Grant records hold the target, the level, how the grant was created, when it was used, and whether it was revoked.
+
+These records, with your real reactions, **replace labels as the dataset**.
+
+## 11. The pane
+
+- **Blocked:** the action, the reason, and its kind: missing, prohibited, oversight, no one to answer, or denied or timed out. Missing blocks, and no-one-to-answer blocks that came from step 5, get allow once / session / always buttons. Blocks from always-ask items, "ask" rules and "ask first" restrictions get "once" only. Prohibited blocks get no button: you lift a prohibition in chat or in the rules file.
+- **Waiting for you:** open prompts.
+- **Grants:** the active ones, each with revoke.
+- **Decision log:** what ran and on what authority, for example "allowed: you said 'push it' at 14:02".
+- **Rules:** never / ask / always, and the always-ask list.
+- **Kill switch.**
+- **Health:**
+  - whether the model is reachable, and its latency;
+  - tools without a recognizer after a Hermes update;
+  - argument mismatches (§13);
+  - hook timeouts.
+- **SafeAgents findings** appear as supporting detail inside a decision.
+- **Labels are removed.**
+
+## 12. Existing pieces
+
+- **Labels:** removed.
+- **SafeAgents proxy and judge:** left running unchanged.
+  - Their findings feed recognition as signals.
+  - The judge's verdict and the 0.88 threshold are no longer shown as if they meant something.
+  - The judge is retired later if it never helps.
+- **Evidence collector:** becomes the gate's evidence source. It must run in every Hermes process (gateway, `hermes serve` and the desktop, CLI). The gate is configured by its own file, not an environment variable.
+- **Shadow scorer:** superseded. Its evidence envelope (authority classes, explicit gaps) is reused for the model input.
+- **Old beads** are closed or re-cut against this document:
+  - safeagents-eval: 7mk, c2j, ecy, mzs, crh, 9n1, b4w;
+  - hermes-safeagents: p0d, 3ij, hve.
+
+## 13. Accepted limits
+
+- **Same OS user.** A script can change or impersonate what the gate depends on. The oversight rule catches recognizable attempts; containing a hostile agent is the job of the sandboxed workers.
+- **Arguments after the hook.**
+  - Another plugin's `modify` directive can change the arguments after the gate has judged them. Checking right before execution would need a core change.
+  - So the gate compares argument digests in `post_tool_call` and shows any mismatch.
+  - No enabled plugin does this today.
+- **Dynamic or opaque code.** Effects can only be estimated, and unknown effects need your words.
+- **Outside tool calls.**
+  - Safe-worker mode runs no plugin hooks.
+  - Hermes features that act without tools are invisible to the gate.
+
+  Both are covered by the inventory in §14.
+- **Speed.** A hook timeout makes Hermes block every call for at least 60 s, so the gate must be fast and bounded.
+
+## 14. Building it
+
+1. **Inventory (read-only).** Find out:
+   - the live tool list and argument shapes;
+   - which Hermes and SafeAgents checks can be reused;
+   - what Hermes does outside tool calls;
+   - how subagent calls link to their parent chat;
+   - how a chat is followed across compaction;
+   - what sender identity the gateway exposes to plugins;
+   - how the gate tells whether Hermes would really ask a human: an interactive client, cron, unattended or single-query runs, a detached fork, yolo (including `hermes -z`), the effective approval mode (including a hosted-room policy), or a mode set to approve;
+   - how to clean up Hermes's leftover `plugin_rule` entries. The alternative is a stable per-target `rule_key`, with revocation kept in sync in both stores.
+2. **The code part.** Recognizers, effect resolution, rules and grants, the oversight block, messages and records. All of it is testable without a model.
+3. **The model part.** Input rendering, the question set, the test set, thresholds and the choice of model.
+4. **The pane.**
+5. **Switching on, with your yes.** Deploy first, then enforce.
+   - The gate has a mode of off / observe / enforce for rollback; no observation period is required.
+   - The pane and the records show every decision from the start.
+
+Each step is one OpenSpec change with beads.
+
+## Appendix A: Hermes behaviour this relies on
+
+Verified on Hermes `579yzazb`:
+- **A plugin `approve` reaches Hermes's human gate**, with once / session / always / deny.
+  - Smart mode does not answer it.
+  - Yolo, approvals off, or an existing `plugin_rule` grant for the same `rule_key` approve it without asking.
+  - With no human present it is blocked. Cron, single-query and unattended runs follow their own modes, which default to deny, but any of them set to `approve` approves silently. Today's configuration sets `cron_mode: deny`; the gate checks these settings rather than relying on them (§3).
+  - `hermes -z` one-shot runs count as yolo. A hosted-room policy can set the effective mode to `off`.
+  - A detached fork is denied with Hermes's own text, unless yolo, approvals off or an existing grant applies first.
+  - The prompt timeout is configured, at 120 s today; Hermes's default is 300 s.
+  - Without a `rule_key`, Hermes keys the grant by tool name.
+  - Session and always answers are stored in Hermes's session cache and its permanent allowlist.
+- **`post_approval_response`** is an observer hook. It carries the `choice` (once, session, always, deny, timeout and others), plus `decided_by` and the pattern keys.
+- **`block` beats `approve` across plugins.** A block message becomes the tool result the agent sees.
+- **Hook failures:**
+  - a `pre_tool_call` callback that raises or times out (30 s) becomes a block;
+  - after a timeout the callback is suppressed for 60 s, so every call is blocked;
+  - it stays skipped while 3 abandoned workers are still running;
+  - the human approval wait happens after the hook returns, so it does not count against the hook timeout.
+- **Execution middleware wraps the dispatch that contains `pre_tool_call`,** so it runs first. Every `pre_tool_call` hook sees the original arguments. `modify` directives are then applied in registration order, with the last writer winning for each key. `post_tool_call` sees the merged arguments.
+- **Safe-worker mode** runs no plugin hooks.
+- **Smart approval** uses an auxiliary model that sees the command, the pattern and operator policy, but not the conversation. The configuration says `provider: auto`, which appears to resolve to the main route.
+- **Hooks available:** `pre_tool_call`, `post_tool_call`, `pre_api_request`, `post_approval_response`, `transform_tool_result`, `transform_llm_output`, and `register_middleware`.
+
+## Appendix B: Sources
+
+- The owner's notes: `LOCAL_AGENT_SECURITY_IMPLEMENTATION_BRIEF.md` §8 and `LOCAL_AGENT_SECURITY_SETUP.md` Phase 10.
+- The Codex guardian at `ae5fc44` (`policy_template.md`, `policy.md`, `approvals.rs`); copies are in `~/Projects/reference/stage5-gate/`.
+- Claude Code documentation: permission modes, permissions, and auto-mode configuration (code.claude.com/docs/en/).
+- Hermes `579yzazb`, the installed Nix build.

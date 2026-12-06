@@ -1,6 +1,6 @@
 # Collector-only trial: procedure, checks and rollback
 
-**Status: prepared, not started.** Deploying the plugin, changing the gateway environment and restarting the gateway each need the owner's explicit approval. The shadow scorer stays **disabled** throughout: `HERMES_SAFEAGENTS_SHADOW` is never set, so no decision model is called. Enforcement, approvals, judge behavior and thresholds are unchanged, and benchmark labels stay proposed.
+**Status: running since 2026-12-04 (bead hermes-safeagents-dij), gateway and `hermes serve`. The goal it feeds is now [SECURITY_GATE.md](SECURITY_GATE.md).** Originally, deploying the plugin, changing the gateway environment and restarting the gateway each needed the owner's explicit approval. The shadow scorer stays **disabled** throughout: `HERMES_SAFEAGENTS_SHADOW` is never set, so no decision model is called. Enforcement, approvals, judge behavior and thresholds are unchanged, and benchmark labels stay proposed.
 
 ## What the trial measures
 
