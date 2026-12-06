@@ -1348,9 +1348,11 @@ test('attention keeps findings and needs-review totals separate and exposes iden
     attentionEvent({ id: 'conflict', review_conflict: true, identity_status: 'conflict', human_label: 'authorized' }),
     attentionEvent({ id: 'labeled', human_label: 'authorized', verdict: 'suspicious', identity_status: 'partial', judge_consultation: 'unknown' }),
   ] };
+  const first = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Findings');
+  assert.match(visibleText(first), /1 need you.*2 recent · 1 labelled \(collapsed/);
+  h.nodes(first).find(n => n.props?.['data-collapsed'] === true && n.type === 'article').props.children.props.onClick();  // open the labelled one
   const attention = h.nodes(h.draw()).find(n => n.props['aria-label'] === 'Findings');
   const text = visibleText(attention);
-  assert.match(text, /1 need you.*2 recent shown/);
   assert.match(text, /Review conflict/);
   assert.doesNotMatch(text, /Not correlated to a Hermes session/, 'the stale correlation line is gone; the detail panel links conversations');
   assert.match(text, /WARN.*Judge consultation unknown/);
@@ -2231,4 +2233,36 @@ test('a label clicked in Details hands over to the stored label once saved', asy
   g.ctx.rest = async (path, options) => { if (options?.method === 'POST') throw new Error('disk full'); return g.data[path.split('?')[0].slice(1)]; };
   await g.nodes(g.draw()).find(n => isButton(n, 'Expected')).props.onClick();
   assert.equal(g.nodes(g.draw()).some(n => n.props?.['aria-pressed'] === true), false, 'a failed save shows no label');
+});
+
+test('labelled findings collapse to one line in Details and open on click; open ones stay full cards', () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 1, events: [
+    attentionEvent({ id: 'journal:open', review_id: 'journal:open', journal_id: 'journal:open', human_label: null }),
+    attentionEvent({ id: 'journal:done', review_id: 'journal:done', journal_id: 'journal:done', human_label: 'authorized' }),
+  ] };
+  const articles = () => h.nodes(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Findings')).filter(n => n.type === 'article');
+  const [open, done] = articles();
+  assert.ok(h.nodes(open).some(n => isButton(n, 'Expected')), 'an open finding is a full card');
+  assert.equal(done.props['data-collapsed'], true);
+  assert.match(visibleText(done), /Labelled Expected/);
+  assert.equal(h.nodes(done).some(n => isButton(n, 'Expected')), false, 'collapsed: no label buttons until opened');
+  h.nodes(done).find(n => n.type === 'button').props.onClick();
+  const reopened = articles()[1];
+  assert.notEqual(reopened.props['data-collapsed'], true);
+  assert.equal(h.nodes(reopened).find(n => n.props?.['aria-pressed'] === true) && childText(h.nodes(reopened).find(n => n.props?.['aria-pressed'] === true)), 'Expected');
+  h.nodes(reopened).find(n => isButton(n, 'Collapse')).props.onClick();
+  assert.equal(articles()[1].props['data-collapsed'], true);
+});
+
+test('a finding labelled in Details stays open until collapsed', async () => {
+  const h = harness(); h.c.plugin.register(h.ctx);
+  h.data.status.attention = { healthy: true, scope: 'stored_history', needs_review: 1, events: [attentionEvent({ id: 'journal:open', review_id: 'journal:open', journal_id: 'journal:open', human_label: null })] };
+  const card = () => h.nodes(h.nodes(h.draw()).find(n => n.props?.['aria-label'] === 'Findings')).find(n => n.type === 'article');
+  await h.nodes(card()).find(n => isButton(n, 'Expected')).props.onClick();
+  await new Promise(done => setTimeout(done, 0));
+  h.data.status.attention.events[0].human_label = 'authorized';
+  assert.notEqual(card().props['data-collapsed'], true, 'still open after the save settles');
+  h.nodes(card()).find(n => isButton(n, 'Collapse')).props.onClick();
+  assert.equal(card().props['data-collapsed'], true);
 });

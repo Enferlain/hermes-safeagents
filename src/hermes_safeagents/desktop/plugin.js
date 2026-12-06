@@ -417,6 +417,8 @@ function SecurityPanel({ ctx, scope, status }) {
   const [openFindings, setOpenFindings] = useState({});
   // Labels clicked here, shown at once while the save runs (same as the Overview).
   const [pendingLabels, setPendingLabels] = useState({});
+  // Labelled findings collapse to one line; these ids are opened by the owner.
+  const [expandedFindings, setExpandedFindings] = useState({});
   const labelling = useRef(new Set());
   // Liveness heartbeat: re-render every few seconds while the pane is mounted
   // and its JS is alive. If the pane ever freezes (dead poller, caught render
@@ -523,6 +525,8 @@ function SecurityPanel({ ctx, scope, status }) {
     const epoch = actionEpoch.current;
     labelling.current.add(event.id);
     setPendingLabels(previous => ({ ...previous, [event.id]: value }));
+    // Keep the card open under the pointer; it collapses when the owner chooses Collapse or comes back later.
+    setExpandedFindings(previous => ({ ...previous, [event.id]: true }));
     setEventError(event.id, 'review', '');
     try {
       const result = await ctx.rest('/label', { method: 'POST', body: { id: event.id, value } });
@@ -670,6 +674,13 @@ function SecurityPanel({ ctx, scope, status }) {
       jsx('pre', { style: { ...mono, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto', padding: 8, border: `1px solid ${hairline}`, borderRadius: 5, background: 'var(--ui-bg-card, transparent)', fontSize: 11, userSelect: 'text', margin: 0 }, children: raw.content }),
       raw.truncated ? jsx('div', { role: 'status', children: 'Raw capture truncated · response / display limit reached.' }) : null] }) : null,
   ] }) : null;
+  // One rule for which findings collapse to a line (also used for the count above the list).
+  const settled = row => {
+    const primary = row.events[0];
+    const open = row.events.some(event => event.reviewable === true && (event.human_label == null || event.review_conflict === true) && !pendingLabels[event.id]);
+    return !!row.attention && !open && !!(pendingLabels[primary.id] ?? primary.human_label) && primary.follow_up !== true
+      && !expandedFindings[primary.id] && !pendingLabels[primary.id];
+  };
   const renderRow = row => {
     const primary = row.events[0];
     const known = row.attention ? plain.get(primary.id) : null;
@@ -680,6 +691,20 @@ function SecurityPanel({ ctx, scope, status }) {
       const title = known?.title || ruleReasons.get(primary.rule_reason) || signals[0]?.id || verdictTag || 'SafeAgents finding';
       const awaitingReview = row.events.some(event => event.reviewable === true && (event.human_label == null || event.review_conflict === true) && !pendingLabels[event.id]);
       const tagText = [verdictTag || 'Verdict unknown', signals[0]?.severity ? ` · ${signals[0].severity.toUpperCase()}` : ''].join('');
+      const labelled = pendingLabels[primary.id] ?? primary.human_label;
+      // Settled findings (labelled, no conflict, not marked for follow-up) are one line until opened.
+      if (settled(row)) {
+        return jsx('article', { 'aria-label': `Finding: ${title}`, 'data-collapsed': true, style: { borderTop: `1px solid ${hairline}`, minWidth: 0 }, children:
+          jsxs('button', { type: 'button', 'aria-expanded': false, 'aria-label': `${title}, ${tagText}, labelled ${LABEL_WORDS[labelled] || labelled}. Show finding`,
+            onClick: () => setExpandedFindings(previous => ({ ...previous, [primary.id]: true })),
+            style: { font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%', background: 'transparent', border: 0, padding: '7px 2px',
+              display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 8, alignItems: 'center' }, children: [
+              jsxs('span', { style: { minWidth: 0 }, children: [
+                jsx('span', { style: { fontWeight: 600, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: title }),
+                jsx('span', { style: { fontSize: 10.5, color: TONE.off }, children: [primary.tool, displayTime(primary.time), `Labelled ${LABEL_WORDS[labelled] || labelled}`].filter(Boolean).join(' · ') })] }),
+              pill(verdictTag || '?', verdictTag === 'BLOCK' ? 'bad' : 'warn'),
+            ] }) }, row.key);
+      }
       return jsxs('article', { 'aria-label': `Finding: ${title}`, style: { margin: '8px 0', padding: '10px 12px', borderRadius: 8, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6,
         border: awaitingReview ? '1px solid var(--ui-yellow)' : `1px solid ${hairline}`,
         background: awaitingReview ? 'color-mix(in srgb, var(--ui-yellow, #b7791f) 6%, transparent)' : 'transparent' }, children: [
@@ -692,6 +717,8 @@ function SecurityPanel({ ctx, scope, status }) {
         jsx('div', { style: { fontSize: 11.5 }, children: known?.explanation || judgeSummary(primary, row.scores) }),
         primary.review_conflict === true ? jsx('div', { style: { fontSize: 11, color: TONE.warn }, children: 'Review conflict · historical annotations disagree' }) : null,
         actions(primary, title),
+        expandedFindings[primary.id] && !awaitingReview ? jsx('button', { type: 'button', style: { ...linkButton, alignSelf: 'flex-start', color: TONE.muted },
+          onClick: () => setExpandedFindings(previous => { const next = { ...previous }; delete next[primary.id]; return next; }), children: 'Collapse' }) : null,
         typeof primary.id === 'string' && primary.id.startsWith('journal:') ? jsx('button', { type: 'button', 'aria-expanded': !!openFindings[primary.id],
           onClick: () => setOpenFindings(previous => ({ ...previous, [primary.id]: !previous[primary.id] })),
           style: { ...linkButton, alignSelf: 'flex-start' }, children: openFindings[primary.id] ? 'Hide full call & context' : 'Show full call & context' }) : null,
@@ -801,7 +828,7 @@ function SecurityPanel({ ctx, scope, status }) {
       jsx('div', { style: { ...stateValue, marginBottom: 4 }, children: `${attention?.healthy === true && status.data?.subsystems?.review?.healthy !== false && Number.isInteger(attention.needs_review) && attention.needs_review >= 0 ? attention.needs_review + ' need you · same open findings as the Overview' : 'Unknown · open findings unavailable'}` }),
       jsx('div', { style: { ...muted, fontSize: 11 }, children: `${attention?.scope === 'current_managed_run' ? 'Current managed run' : attention?.scope === 'stored_history' ? 'Stored history' : 'Scope unknown'} · open and labelled findings · labels change nothing that already ran` }),
       !attention ? jsx('div', { style: muted, children: 'Attention unavailable · no known review total.' }) : !attentionRows.length ? jsx('div', { style: muted, children: attention.healthy === true ? 'No recent attention events in this scope.' : 'Attention records unavailable.' }) : null,
-      attention ? jsx('div', { style: { ...muted, fontSize: 11 }, children: `${attentionRows.length} recent shown` }) : null,
+      attention ? jsx('div', { style: { ...muted, fontSize: 11 }, children: `${attentionRows.length} recent · ${attentionRows.filter(settled).length} labelled (collapsed; click one to open it)` }) : null,
       ...attentionRows.map(renderRow),
     ] }),
     jsxs('div', { style: block, children: [
