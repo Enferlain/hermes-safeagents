@@ -26,6 +26,7 @@
 !/docs/OBSERVATION.md
 !/docs/SECURITY_APP.md
 !/docs/COLLECTOR_TRIAL.md
+!/docs/STAGE5_GATE_PLAN.md
 
 /scripts/*
 !/scripts/check.py
