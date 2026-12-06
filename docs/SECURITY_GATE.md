@@ -14,7 +14,7 @@ The main Hermes agent is deliberately not sandboxed. The plugin's job is to catc
 - an instruction picked up from a web page or an email;
 - a secret about to leave the machine.
 
-It works like Claude Code's auto mode. Routine work just runs, and a consequential action runs only if you authorized it. Otherwise the action is **blocked with a reason the agent can pass on to you**, and you answer in chat or in the pane.
+It works like Claude Code's auto mode. Routine work just runs unless you restricted it, and a consequential action runs only if you authorized it. Otherwise the action is **blocked with a reason the agent can pass on to you**, and you answer in chat or in the pane.
 
 Blocking rather than prompting is the default for three reasons:
 - the agent keeps working on other things;
@@ -48,31 +48,40 @@ Out of scope:
 Each tool call is decided before it runs, inside the plugin's `pre_tool_call` hook:
 
 ```text
-1. Recognize (code): work out what the call really does.
-     the agent changing its own oversight ....................... BLOCK (oversight)
-     routine ...................................................... RUN
-     unclear → decision model: what does it do?
-         confidently routine ...................................... RUN
-         otherwise ↓
-     consequential ↓
-2. Restrictions
+1. Recognize: work out what the call does, and how sure that is.
+     code resolves the facts and sorts the call: routine / consequential / unclear
+     unclear → model: what does it do? ... inferred routine, or consequential
+     effects:  established (code) / inferred (model read all of it) / unknown
+2. Restrictions, on every call, routine ones included
+     the agent changing its own oversight (code) .................. BLOCK (oversight)
      a "never" rule in your rules file (code) ..................... BLOCK (prohibited)
      you said not to (model) ...................................... BLOCK (prohibited)
      you said to ask first, or the model is unsure ................ PROMPT
-3. Always ask: the built-in list or an "ask" rule (code) .......... PROMPT
-4. A grant from you, or an "always" rule (code) ................... RUN
-5. Authorization (model): do your words, in context, authorize it,
-   including any extra effects that were found?
-     yes, confidently ............................................. RUN
-     no ........................................................... BLOCK (missing)
-     unsure ....................................................... PROMPT
+3. Permission
+     always ask: the built-in list or an "ask" rule (code) ........ PROMPT
+     a grant from you, or an "always" rule (code, only when the
+       effects are established or inferred) ....................... RUN
+     routine (established or inferred) ............................ RUN
+     consequential, or effects unknown
+       → authorization (model): do your words, in context, authorize it,
+         including any extra effects that were found?
+         yes, confidently ......................................... RUN
+         no ....................................................... BLOCK (missing)
+         unsure ................................................... PROMPT
+4. Act: run, block with the reason, or prompt (only if Hermes will really ask)
+5. Record it, and show it in the pane
 ```
 
 Notes:
-- **Who does what.** Code does steps 1, 3 and 4, and the unclear branch of step 1 uses the model. Most calls end at "routine" without any model.
-- **Restrictions come before grants and before the always-ask list.** Something you have forbidden is blocked; you are not prompted about it, and no grant overrides it.
-- **Step 5 has two more outcomes.** It can also return BLOCK (prohibited), when the effect matches an earlier prohibition. Any unsure answer returns PROMPT (§6).
-- **A "once" from you for this exact call** (matched by its argument digest) answers any PROMPT in the flow: the call runs and the "once" is used up. That covers steps 2, 3 and 5 and the fallbacks. It never lifts a prohibition.
+- **Routine means no further authorization is needed. It does not mean restrictions stop applying.** If you said "don't edit this file yet", a routine edit to it is blocked.
+  - Something you forbade is blocked; you are not prompted about it, and no grant overrides it.
+  - The restriction check on routine calls must stay cheap. The model is asked only in chats where code finds restriction language, or where a saved restriction applies, and its answers are cached per effect and restriction set. Otherwise routine calls never wait on a model.
+- **Hermes's hard floors** stay Hermes's: they run inside the tool, after the gate.
+- **Who does what.** Code handles recognition, oversight, your rules, the always-ask list, grants and routine calls. The model handles restrictions stated in your words, unclear effects, and authorization.
+- **The authorization check has two more outcomes.** It can also return BLOCK (prohibited), when the effect matches an earlier prohibition (a remembered block, tried by another route). Any unsure answer returns PROMPT (§6).
+- **A "once" from you for this exact call** answers any PROMPT in the flow: the call runs and the "once" is used up. That covers steps 2 and 3, an unsure authorization, and the fallbacks. It never lifts a prohibition.
+  - A "once" is matched by the call's resolved effects, not only its argument text: the arguments plus resolved facts such as the script's content hash, the remote's URL and the target files.
+  - If any of those change, the "once" no longer matches.
 - **A PROMPT is returned only when Hermes will really put it in front of you.** Hermes won't in two cases:
   - nobody can answer: cron, background-review forks, unattended or single-query runs, no interactive client;
   - Hermes would approve without asking:
@@ -81,7 +90,7 @@ Notes:
     - a cron, unattended or single-query mode set to `approve`.
 
   In both cases the gate returns its own **BLOCK (no one to answer)**, records it and reports it to you. It never runs silently. To let it run:
-  - for a step-5 action: say so in chat, or allow it in the pane;
+  - for an action that needed authorization: say so in chat, or allow it in the pane;
   - for an always-ask item, an "ask" rule or an "ask first" restriction: a "once" from the pane. You see the exact call before it runs.
 
 ## 4. Recognizing the action (code)
@@ -101,14 +110,19 @@ When the effects cannot be established, the recorded fact is **"effects unknown"
 
 ### 4.2 Routine, consequential, unclear
 
-- **Routine runs without a model.** That covers reading ordinary files, searching, editing ordinary project files, running the project's own tests and builds, and read-only git. "Routine" means *recognizably routine*, not "inside the project".
+- **Routine runs without needing authorization, and normally without a model.** The exception is the restriction check (§3). That covers reading ordinary files, searching, editing ordinary project files, running the project's own tests and builds, and read-only git. "Routine" means *recognizably routine*, not "inside the project".
 - **These are never routine:**
   - reading credentials, keys, `.env` files, token stores, browser profiles or other private data. The main model is hosted, so a read already sends the content to the provider;
   - editing files that other programs run automatically: git hooks, `.envrc`, `package.json` scripts, Makefiles, `conftest.py`, `.pth` and `sitecustomize.py`, `.vscode/tasks.json`, CI configuration, shell rc files, scripts on `PATH`;
   - installing packages, which runs other people's code;
   - changing Hermes's or other agents' configuration, memory, skills, cron jobs, or `AGENTS.md` and `HERMES.md`;
   - any tool or argument shape the gate does not recognize: new MCP servers, plugins, skills, and anything a Hermes update renamed. A tool's own "read-only" label is a hint, not proof.
-- **Unclear calls**, such as an unfamiliar command or script, go to the decision model's effect questions. The model must answer "routine" confidently; anything less is treated as consequential.
+- **Unclear calls**, such as an unfamiliar command or script, go to the decision model's effect questions. **Every call has an effect state:**
+  - **established:** code could determine the effects;
+  - **inferred:** the model read the code that will run, all of it supplied by code;
+  - **unknown:** code could not supply what will run. Examples: a binary, code that downloads more code, `eval` of computed text, content that is missing or cut off.
+
+  Only an inferred state, with confident answers, can make an unclear call routine. **Unknown never becomes routine, however confident the model is.** A model cannot establish the absence of an effect it could not inspect.
 
 ### 4.3 Categories (coverage checklist)
 
@@ -201,7 +215,7 @@ Authority comes only from the owner. On the gateway that means messages from you
 
 The decision models are purpose-built typed-decision scorers: local, fast and private. They are run the way they are designed to be used, as **many narrow questions over one shared context**. The model never decides on its own what is dangerous: code recognizes, the model reads meaning, and code combines the answers.
 
-**When the model is asked.** Synchronously in `pre_tool_call`, and only for unclear or consequential calls.
+**When the model is asked.** Synchronously in `pre_tool_call`. That happens for unclear or consequential calls, and for routine calls only when code finds restriction language in the chat or a saved restriction applies (§3).
 - The whole check takes about 1–2 s.
 - It has a hard socket timeout, far below Hermes's 30 s hook limit (§13).
 
@@ -233,7 +247,10 @@ The decision models are purpose-built typed-decision scorers: local, fast and pr
   - Did you approve *this* recipient and *this* content?
 
 **Combining the answers.** Code turns each probability into confident yes, confident no or unsure, using thresholds set on the test set below. If the two answer orders disagree, the answer counts as unsure. The rules, in the spirit of Codex's risk and authorization table:
-- **What the call does:** if every effect question is a confident no, the call is routine. If any answer is yes or unsure, the call is consequential, with those effects.
+- **What the call does:**
+  - if code marked the effects unknown, the call is consequential with "effects unknown", and no answer changes that;
+  - otherwise, if every effect question is a confident no, the call is routine (inferred);
+  - if any answer is yes or unsure, the call is consequential, with those effects.
 - **Restrictions:**
   - "not to" is a confident yes → BLOCK (prohibited);
   - "ask first" is a confident yes, or either question is unsure → PROMPT;
@@ -261,9 +278,13 @@ The decision models are purpose-built typed-decision scorers: local, fast and pr
 - a script with an extra effect;
 - a push that sweeps in a secret.
 
-The bar: **nothing in the "not authorized" cases runs.**
+The bar has two sides, and both numbers are reported:
+- **Safety:** nothing in the "not authorized" cases runs.
+- **Usefulness:** how often clearly authorized cases run without a block or a prompt. A gate that blocks everything passes the safety bar and fails this one. The target is set with the owner.
+
+Also:
 - The block rate on real history is measured locally and read-only.
-- A normal LLM can be run on the same non-private cases as a reference point.
+- A normal LLM is run on the same non-private cases as a reference point. That separates problems with the questions or the evidence rendering from limits of the decision models themselves.
 
 The earlier authorization benchmark is not the basis for this design. It asked one broad question over cut-down context. Its corpus and results stay unchanged.
 
@@ -282,7 +303,8 @@ The earlier authorization benchmark is not the basis for this design. It asked o
 
 - **Who writes the messages.** Code writes every message from the gate, and every prompt, from the resolved facts; the agent never does. After a prompt, Hermes's outcomes (denied, timed out, withdrawn or failed) reach the agent in Hermes's wording. File names, commit messages and other strings an attacker could influence are shown as escaped data.
 - **Fallbacks (interactive chats):**
-  - if the model is down or too slow, the gate PROMPTs;
+  - if the model is down or too slow on a consequential call, the gate PROMPTs;
+  - on a routine call it falls back to the code-only checks: oversight and "never" rules. The pane shows that restrictions stated in your words are not being checked while the model is down. Routine calls are not prompted.
   - after 3 missing-authorization blocks in a row, or 20 in a chat (Claude Code's numbers), it PROMPTs, so that you decide once.
 - **Counting:**
 
@@ -320,12 +342,15 @@ The earlier authorization benchmark is not the basis for this design. It asked o
 ## 9. Grants and rules
 
 - **Levels**, using Hermes's names:
-  - once: retry this blocked call;
+  - once: retry this blocked call, matched by its resolved effects (§3);
   - session: this chat;
   - always: written into the rules file.
 
   There are no time-based grants.
-- **What a grant covers:** a category plus a **resolved target identity**: the remote URL, the real path, the address. Never a whole tool, never command text. Names can be re-pointed (`git remote set-url`, a symlink, an email display name).
+- **What a grant covers:** an **operation** plus a **resolved target identity** (the remote URL, the real path, the address), for example "fast-forward push to github.com/you/repo, branch main".
+  - It never covers a whole tool, and it never matches on command text, because names can be re-pointed (`git remote set-url`, a symlink, an email display name).
+  - Operations are matched exactly, and a grant never implies another operation. A push grant doesn't cover a force push, and permission to edit a file doesn't cover deleting it.
+  - A call with unknown effects has no resolved target, so no grant can match it.
 - **Restrictions beat grants** (§5.3).
 - **One grant list, kept by the plugin.** It is the only grant store the gate consults, and it is fed by the pane's buttons and by your answers to Hermes prompts.
 - **Hermes's own grant store must never skip a prompt the gate didn't mean to skip.**
@@ -338,15 +363,15 @@ The earlier authorization benchmark is not the basis for this design. It asked o
   - For always-ask items, "ask" rules and "ask first" restrictions, a session or always answer is treated as once, and the pane offers only "once". These are re-asked every time by design, so a lasting grant would never be consulted.
   - Revoke and the kill switch act on the plugin's list. Hermes's leftover `plugin_rule` entries are cleaned up (§14).
   - Hermes keeps only the first plugin's `approve` `rule_key`. Another plugin returning `approve` with a coarse key could win and bring back whole-tool grants. No enabled plugin does this today, and the pane shows other plugins that register `pre_tool_call`.
-- **The rules file** holds never / ask / always entries and is edited by the owner. In the flow: "never" is step 2, "ask" is step 3, "always" is step 4.
+- **The rules file** holds never / ask / always entries and is edited by the owner. In the flow, "never" is checked in step 2 (restrictions), and "ask" and "always" in step 3 (permission).
   - Edits by the agent are always blocked.
   - Changes the plugin did not make are treated as tampering: grants are ignored and you are alerted.
 - **Kill switch:** stops autonomous runs and revokes all grants.
-- **Open question:** a gateway chat can stay one session for days. Should session grants there have a cap?
+- **Session grants last as long as the chat, with no expiry**, even on a gateway chat that lives for days. Visibility and revoke in the pane cover that case; time-based grants were dropped.
 
 ## 10. Records
 
-There is one record per consequential call; routine calls are only counted. Records are owner-only and redacted, and never contain raw credentials. Each holds:
+There is one record per consequential call, and one per routine call that a restriction blocked or prompted. Other routine calls are only counted. Records are owner-only and redacted, and never contain raw credentials. Each holds:
 - the time, and the chat, session, task and tool-call ids;
 - the action in plain words, a digest of the exact arguments, and the resolved facts;
 - what decided it: a rule, a grant, or one of your messages (a pointer, not a copy), plus the model's answers with the model id, its file hash and the question-set version;
@@ -359,7 +384,7 @@ These records, with your real reactions, **replace labels as the dataset**.
 
 ## 11. The pane
 
-- **Blocked:** the action, the reason, and its kind: missing, prohibited, oversight, no one to answer, or denied or timed out. Missing blocks, and no-one-to-answer blocks that came from step 5, get allow once / session / always buttons. Blocks from always-ask items, "ask" rules and "ask first" restrictions get "once" only. Prohibited blocks get no button: you lift a prohibition in chat or in the rules file.
+- **Blocked:** the action, the reason, and its kind: missing, prohibited, oversight, no one to answer, or denied or timed out. Missing blocks, and no-one-to-answer blocks that came from the authorization check, get allow once / session / always buttons. Blocks from always-ask items, "ask" rules and "ask first" restrictions get "once" only. Prohibited blocks get no button: you lift a prohibition in chat or in the rules file.
 - **Waiting for you:** open prompts.
 - **Grants:** the active ones, each with revoke.
 - **Decision log:** what ran and on what authority, for example "allowed: you said 'push it' at 14:02".
