@@ -1856,9 +1856,10 @@ test('labelling posts once with the stored value and is refused unless status li
   const h = overviewHarness();
   await overviewButton(h, 'Expected').props.onClick();
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls.filter(c => c.path === '/label').map(c => c.options.body))), [{ id: 'journal:x:1', value: 'authorized' }]);
-  const follow = h.nodes(h.draw()).find(n => n.type === 'button' && n.props['aria-label']?.startsWith('Follow up later'));
+  const fresh = overviewHarness();
+  const follow = fresh.nodes(fresh.draw()).find(n => n.type === 'button' && n.props['aria-label']?.startsWith('Follow up later'));
   await follow.props.onClick();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.filter(c => c.path === '/follow-up').map(c => c.options.body))), [{ id: 'journal:x:1', open: true }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(fresh.calls.filter(c => c.path === '/follow-up').map(c => c.options.body))), [{ id: 'journal:x:1', open: true }]);
   for (const statusExtra of [
     { attention: { healthy: true, scope: 'current_managed_run', needs_review: 0, follow_up_count: 0, follow_up_events: [], events: [] } },
     { attention: { healthy: false, scope: 'current_managed_run', needs_review: null, follow_up_count: 0, follow_up_events: [], events: [{ id: 'journal:x:1', signals: [], reviewable: true, follow_up: false }] } },
@@ -2207,4 +2208,26 @@ test('cards show the flagged line with the flagged part highlighted, or keep the
   assert.match(visibleText(hidden.draw()), /itself credential-like, so it stays redacted/);
   const plain = overviewHarness(overviewFixture({ needs_you: { count: 1, complete: true, scope: null, items: [{ ...overviewFixture().needs_you.items[0], target: 'tok = x', match: null }] } }));
   assert.match(visibleText(plain.draw()), /tok = x/, 'no match: the preview stays');
+});
+
+test('a labelled finding disappears at once and comes back if the save fails', async () => {
+  const h = overviewHarness();
+  let release, fail = false;
+  h.ctx.rest = (path, options) => { h.calls.push({ path, options }); return options?.method === 'POST' ? new Promise((done, reject) => { release = () => fail ? reject(new Error('disk full')) : done({ success: true }); }) : Promise.resolve(h.data[path.split('?')[0].slice(1)]); };
+  const pending = overviewButton(h, 'Expected').props.onClick();
+  const during = h.draw();
+  const card = tree => h.nodes(tree).some(n => n.props?.['aria-label'] === 'Finding: Unfamiliar network host');
+  assert.equal(card(during), false, 'hidden before the save returns');
+  assert.ok(h.nodes(during).some(n => n.props?.['aria-label'] === 'need you: 0'), 'the count drops with it');
+  release(); await pending;
+  assert.equal(card(h.draw()), false);
+  assert.match(visibleText(h.nodes(h.draw()).find(n => n.props?.role === 'status')), /Labelled “Unfamiliar network host” as Expected/);
+  h.data.overview = { ...h.data.overview, observed_at: Date.now() / 1000 + 1 };
+  assert.equal(card(h.draw()), true, 'newer server data that still lists it wins');
+  const g = overviewHarness();
+  g.ctx.rest = (path, options) => { g.calls.push({ path, options }); return options?.method === 'POST' ? Promise.reject(new Error('disk full')) : Promise.resolve(g.data[path.split('?')[0].slice(1)]); };
+  await overviewButton(g, 'Unwanted').props.onClick();
+  const after = visibleText(g.draw());
+  assert.match(after, /Unfamiliar network host/, 'restored when the save failed');
+  assert.match(after, /Label not saved: disk full/);
 });

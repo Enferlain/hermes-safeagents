@@ -1280,7 +1280,11 @@ class SecurityService:
         records, subsystems = self._snapshot()
         if records['labels'] is None:
             raise SecurityError(503, {'healthy': False, 'subsystems': subsystems})
-        event = self.event(event_id)
+        # Look the finding up in the snapshot just taken (event() would load every record again).
+        event = next((row for row in self._event_rows(records, subsystems) if row['id'] == event_id
+                      or (row.get('identity_status') == 'matched' and event_id in row.get('review_aliases', []))), None)
+        if event is None:
+            raise SecurityError(404, 'Event not found.')
         if not event['reviewable']:
             raise SecurityError(400, 'This event is not reviewable.')
         try:

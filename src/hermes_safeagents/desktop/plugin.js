@@ -917,6 +917,19 @@ const warnSurface = { border: '1px solid color-mix(in srgb, var(--ui-yellow, #b7
 const caption = { display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--ui-text-secondary)', margin: '0 0 6px' };
 const mono = { fontFamily: 'var(--portal-font-mono, ui-monospace, monospace)' };
 
+// Findings labelled in this pane are hidden right away; the count drops with them. Only data older than
+// the click is overridden: once the server's overview is newer than the label, the server decides (a
+// conflicting finding it still lists comes back). A failed save is undone by labelNow.
+function hideLabelled(data, labelled) {
+  const ids = Object.keys(labelled || {});
+  if (!data || !ids.length) return data;
+  const observed = timeMillis(data.observed_at);
+  const hide = id => Object.hasOwn(labelled, id) && !(Number.isFinite(observed) && observed > labelled[id].at);
+  const items = data.needs_you.items.filter(item => !hide(item.id));
+  const hidden = data.needs_you.items.length - items.length;
+  const count = Number.isInteger(data.needs_you.count) ? Math.max(0, data.needs_you.count - hidden) : data.needs_you.count;
+  return { ...data, needs_you: { ...data.needs_you, items, count } };
+}
 function overviewView(value) {
   const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
   const count = v => v === null || (Number.isInteger(v) && v >= 0);
@@ -966,11 +979,15 @@ function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
   const [busy, setBusyState] = useState(null);
   const busyRef = useRef(null);
   const [errors, setErrors] = useState({});
+  // Labelled here, saving or saved: hidden at once instead of after the save and two refreshes.
+  const [labelled, setLabelled] = useState({});
+  const [announce, setAnnounce] = useState('');
+  const inflight = useRef(new Set());
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const latest = useRef(null);
   latest.current = { status, overview };
-  const data = overviewView(overview.data);
+  const data = hideLabelled(overviewView(overview.data), labelled);
   const now = Date.now();
   const observed = data ? timeMillis(data.observed_at) : NaN;
   // Same rule as coverageView: older than a minute, or more than 5 s in the future (clock skew).
@@ -990,12 +1007,35 @@ function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
     return attention.events.find(open)
       || (kind === 'follow-up' ? (attention.follow_up_events || []).find(event => event.id === item.id && event.reviewable === true) : null) || null;
   }
-  function canLabel(item) { return busy === null && !!fresh(item); }
+  function canLabelItem(item) { return !labelled[item.id] && !!fresh(item); }
+  function canLabel(item) { return busy === null && canLabelItem(item); }
   function canFollow(item) {
     const event = fresh(item, 'follow-up');
     const attention = event && attentionView(latest.current.status.data.attention);
     return busy === null && !!event && typeof event.follow_up === 'boolean' && event.follow_up === item.follow_up
       && Number.isInteger(attention?.follow_up_count) && latest.current.status.data.subsystems?.follow_up?.healthy !== false;
+  }
+  async function labelNow(item, value) {
+    if (inflight.current.has(item.id) || !canLabelItem(item)) return;
+    inflight.current.add(item.id);
+    setLabelled(previous => ({ ...previous, [item.id]: { value, at: Date.now() } }));
+    setAnnounce(`Labelled “${item.title}” as ${value === 'authorized' ? 'Expected' : 'Unwanted'}`);
+    setErrors(previous => ({ ...previous, [item.id]: '' }));
+    try {
+      const result = await ctx.rest('/label', { method: 'POST', body: { id: item.id, value } });
+      if (result?.success === false) throw new Error('not saved');
+      // Saved: refresh both views together in the background; a failed refresh is not a failed save.
+      if (alive.current && sameScope(scope)) Promise.all([latest.current.status.refetch?.(), latest.current.overview.refetch?.()]).catch(() => {});
+    } catch (error) {
+      // Not saved: the finding comes back, with the reason.
+      if (alive.current && sameScope(scope)) {
+        setLabelled(previous => { const next = { ...previous }; delete next[item.id]; return next; });
+        setErrors(previous => ({ ...previous, [item.id]: `Label not saved: ${error.message || error}` }));
+        setAnnounce(`Label for “${item.title}” not saved`);
+      }
+    } finally {
+      inflight.current.delete(item.id);
+    }
   }
   async function act(item, kind, request) {
     if (busyRef.current !== null || !(kind === 'follow-up' ? canFollow(item) : canLabel(item))) return;
@@ -1016,7 +1056,7 @@ function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
     busyRef.current = null;
     if (alive.current) setBusyState(null);
   }
-  const label = (item, value) => act(item, 'label', { path: '/label', body: { id: item.id, value } });
+  const label = (item, value) => labelNow(item, value);
   const follow = item => act(item, 'follow-up', { path: '/follow-up', body: { id: item.id, open: !item.follow_up } });
 
   if (COMPACT_FORMS.has(layout)) {
@@ -1076,7 +1116,8 @@ function SecurityOverview({ ctx, scope, status, layout, width, openDetails }) {
   } else {
     body = [jsxs('div', { style: gap, children: [header, numbers, strip, needs, conversation, protection] })];
   }
-  return jsxs('section', { 'aria-label': 'Security overview', 'data-layout': layout, style: { display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0, lineHeight: 1.45 }, children: [...body, footer] });
+  const live = jsx('div', { role: 'status', 'aria-live': 'polite', style: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }, children: announce });
+  return jsxs('section', { 'aria-label': 'Security overview', 'data-layout': layout, style: { display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0, lineHeight: 1.45 }, children: [...body, footer, live] });
 }
 const linkButton = { font: 'inherit', fontSize: 11, background: 'transparent', border: 0, padding: '4px 0', color: 'var(--ui-accent)', cursor: 'pointer' };
 
