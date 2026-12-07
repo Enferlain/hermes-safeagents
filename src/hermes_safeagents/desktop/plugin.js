@@ -1348,7 +1348,7 @@ function layersList(layers) {
     jsxs('div', { style: caption, children: [dot(layers.every(l => l.state === 'ok' || l.id === 'enforcement') ? 'ok' : 'warn'), 'Protection'] }),
     ...layers.map(layer => jsxs('div', { key: layer.id, title: layer.detail || undefined, style: { display: 'flex', justifyContent: 'space-between', gap: 8, padding: '3px 0' }, children: [
       jsx('span', { style: { minWidth: 0, overflowWrap: 'anywhere' }, children: layer.label }),
-      jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, color: TONE[LAYER_TONE[layer.state]] }, children: [dot(LAYER_TONE[layer.state], 5), layerWord(layer)] }),
+      jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, textAlign: 'right', color: TONE[LAYER_TONE[layer.state]] }, children: [layerWord(layer), dot(LAYER_TONE[layer.state], 5)] }),
     ] })),
   ] });
 }
