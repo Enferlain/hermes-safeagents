@@ -697,7 +697,7 @@ function SecurityPanel({ ctx, scope, status }) {
         return jsx('article', { 'aria-label': `Finding: ${title}`, 'data-collapsed': true, style: { borderTop: `1px solid ${hairline}`, minWidth: 0 }, children:
           jsxs('button', { type: 'button', 'aria-expanded': false, 'aria-label': `${title}, ${tagText}, labelled ${LABEL_WORDS[labelled] || labelled}. Show finding`,
             onClick: () => setExpandedFindings(previous => ({ ...previous, [primary.id]: true })),
-            style: { font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%', background: 'transparent', border: 0, padding: '7px 2px',
+            style: { font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%', background: 'transparent', border: 0, padding: '7px 0',
               display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 8, alignItems: 'center' }, children: [
               jsxs('span', { style: { minWidth: 0 }, children: [
                 jsx('span', { style: { fontWeight: 600, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: title }),
@@ -1289,7 +1289,7 @@ function targetBox(text) {
 }
 function findingRow(item, ui) {
   return jsxs('button', { type: 'button', key: item.id, 'aria-expanded': false, 'aria-label': `${item.title}, ${item.tag}. Show finding`, onClick: () => ui.setExpanded(item.id),
-    style: { font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%', background: 'transparent', border: 0, borderBottom: `1px solid ${hairline}`, padding: '8px 2px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    style: { font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%', background: 'transparent', border: 0, borderBottom: `1px solid ${hairline}`, padding: '8px 0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
     children: [
       jsxs('span', { style: { minWidth: 0 }, children: [
         jsx('span', { style: { fontWeight: 600, display: 'block', overflowWrap: 'anywhere' }, children: item.title }),
@@ -1346,10 +1346,10 @@ function findingCard(item, ui) {
 function layersList(layers) {
   return jsxs('div', { 'aria-label': 'Protection', style: { maxWidth: 420 }, children: [
     jsxs('div', { style: caption, children: [dot(layers.every(l => l.state === 'ok' || l.id === 'enforcement') ? 'ok' : 'warn'), 'Protection'] }),
-    ...layers.map(layer => jsxs('div', { key: layer.id, title: layer.detail || undefined, style: { display: 'flex', justifyContent: 'space-between', gap: 8, padding: '3px 0' }, children: [
-      jsx('span', { style: { minWidth: 0, overflowWrap: 'anywhere' }, children: layer.label }),
-      jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, color: TONE[LAYER_TONE[layer.state]] }, children: [dot(LAYER_TONE[layer.state], 5), layerWord(layer)] }),
-    ] })),
+    jsx('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', columnGap: 12, rowGap: 6 }, children: layers.flatMap(layer => [
+      jsx('span', { key: `${layer.id}-label`, title: layer.detail || undefined, style: { minWidth: 0, overflowWrap: 'anywhere' }, children: layer.label }),
+      jsxs('span', { key: `${layer.id}-state`, title: layer.detail || undefined, style: { display: 'inline-flex', alignItems: 'center', gap: 5, color: TONE[LAYER_TONE[layer.state]] }, children: [dot(LAYER_TONE[layer.state], 5), layerWord(layer)] }),
+    ]) }),
   ] });
 }
 const CALLS_PER_TURN = 8;
@@ -1360,7 +1360,7 @@ function callRow(call, i, layout) {
   const timed = layout === 'wide';
   const ink = flagged ? TONE.warn : troubled ? TONE.warn : TONE.muted;
   return jsxs('div', { key: i, title: flagged ? `${call.finding.title} · matched to this call by tool, time and arguments` : undefined,
-    style: { display: 'grid', gridTemplateColumns: timed ? 'auto 96px minmax(0, 1fr) auto' : '84px minmax(0, 1fr) auto', gap: 8, fontSize: 11, padding: '1px 0 1px 8px', alignItems: 'baseline',
+    style: { display: 'grid', gridTemplateColumns: timed ? 'auto 96px minmax(0, 1fr) auto' : '84px minmax(0, 1fr) auto', gap: 8, fontSize: 11, padding: '1px 4px', margin: '0 -4px', alignItems: 'baseline',
       color: ink, borderRadius: 3, background: flagged ? 'color-mix(in srgb, var(--ui-yellow, #b7791f) 8%, transparent)' : 'transparent' }, children: [
       timed ? jsx('span', { style: { color: TONE.off, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }, children: clockTime(call.time) }) : null,
       jsx('span', { style: { ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: flagged ? TONE.warn : 'var(--ui-text-primary)' }, children: call.tool || 'unknown tool' }),
@@ -1378,13 +1378,13 @@ function liveTable(activity, now) {
   const calls = activity.turns.flatMap(turn => turn.calls).sort((a, b) => (timeMillis(b.time) || 0) - (timeMillis(a.time) || 0)).slice(0, LIVE_ROWS);
   if (!calls.length) return jsxs('div', { 'aria-label': 'Live calls', children: [head, jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: 'No tool calls recorded in this conversation yet.' })] });
   const columns = '64px 110px minmax(0, 1fr) minmax(0, 240px) 96px';
-  const header = jsxs('div', { role: 'row', style: { display: 'grid', gridTemplateColumns: columns, gap: 12, padding: '0 8px 4px', fontSize: 10, color: TONE.off }, children:
+  const header = jsxs('div', { role: 'row', style: { display: 'grid', gridTemplateColumns: columns, gap: 12, padding: '0 8px 4px', margin: '0 -8px', fontSize: 10, color: TONE.off }, children:
     ['Time', 'Tool', 'Target', 'Finding', 'Status'].map((name, i) => jsx('span', { key: name, role: 'columnheader', style: i === 4 ? { justifySelf: 'end' } : undefined, children: name })) });
   return jsxs('div', { 'aria-label': 'Live calls', role: 'table', children: [head, header, ...calls.map((call, i) => {
     const flagged = call.finding && typeof call.finding.tag === 'string';
     const troubled = call.status === 'error' || call.status === 'blocked';
     const word = STATUS_WORD[call.status] || call.status || '';
-    return jsxs('div', { key: i, role: 'row', style: { display: 'grid', gridTemplateColumns: columns, gap: 12, alignItems: 'center', padding: '6px 8px',
+    return jsxs('div', { key: i, role: 'row', style: { display: 'grid', gridTemplateColumns: columns, gap: 12, alignItems: 'center', padding: '6px 8px', margin: '0 -8px',
       borderTop: `1px solid ${hairline}`, background: flagged ? 'color-mix(in srgb, var(--ui-yellow, #b7791f) 7%, transparent)' : 'transparent', color: flagged ? 'inherit' : TONE.muted }, children: [
       jsx('span', { style: { color: TONE.off, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }, children: clockTime(call.time) }),
       jsx('span', { style: { fontWeight: 600, color: flagged ? 'var(--ui-text-primary)' : TONE.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: call.tool || 'unknown tool' }),
@@ -1433,7 +1433,7 @@ function turns(activity, layout, now) {
         jsx('span', { style: { color: TONE.off, fontSize: 11, whiteSpace: 'nowrap' }, children: `${relativeTime(turn.started, now)} · ${shown(turn.count)} call${turn.count === 1 ? '' : 's'}` }),
       ] }),
       ...turn.calls.slice(-CALLS_PER_TURN).map((call, i) => callRow(call, i, layout)),
-      turn.calls.length > CALLS_PER_TURN ? jsx('div', { style: { fontSize: 10.5, color: TONE.off, paddingLeft: 8 }, children: `+${turn.calls.length - CALLS_PER_TURN} earlier in this turn` }) : null,
+      turn.calls.length > CALLS_PER_TURN ? jsx('div', { style: { fontSize: 10.5, color: TONE.off }, children: `+${turn.calls.length - CALLS_PER_TURN} earlier in this turn` }) : null,
     ] })),
   ] });
 }
