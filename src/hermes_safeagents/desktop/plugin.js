@@ -1134,8 +1134,8 @@ function headline(data, layout) {
     ['block-level', today?.block_level, null, 'SafeAgents block-level scores since local midnight. While monitoring only observes, nothing is stopped.'],
   ];
   const wide = layout === 'wide';
-  return jsx('div', { 'aria-label': 'Today', style: wide ? { display: 'flex', gap: 22 } : { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }, children: entries.map(([text, value, tone, title]) =>
-    jsxs('div', { key: text, title, style: wide ? { display: 'flex', alignItems: 'baseline', gap: 5 } : { minWidth: 0 }, children: [
+  return jsx('div', { 'aria-label': 'Today', style: wide ? { display: 'flex', gap: 22 } : { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }, children: entries.map(([text, value, tone, title], i) =>
+    jsxs('div', { key: text, title, style: wide ? { display: 'flex', alignItems: 'baseline', gap: 5 } : { minWidth: 0, textAlign: ['left', 'center', 'right'][i] }, children: [
       jsx('div', { 'aria-label': `${text}: ${Number.isInteger(value) ? value : 'unknown'}`, style: { fontSize: wide ? 24 : 22, fontWeight: 600, lineHeight: 1.1, fontVariantNumeric: 'tabular-nums', color: tone ? TONE[tone] : value === 0 ? TONE.off : 'inherit' }, children: shown(value) }),
       jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: text }),
     ] })) });
