@@ -1134,8 +1134,8 @@ function headline(data, layout) {
     ['block-level', today?.block_level, null, 'SafeAgents block-level scores since local midnight. While monitoring only observes, nothing is stopped.'],
   ];
   const wide = layout === 'wide';
-  return jsx('div', { 'aria-label': 'Today', style: wide ? { display: 'flex', gap: 22 } : { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }, children: entries.map(([text, value, tone, title]) =>
-    jsxs('div', { key: text, title, style: wide ? { display: 'flex', alignItems: 'baseline', gap: 5 } : { minWidth: 0 }, children: [
+  return jsx('div', { 'aria-label': 'Today', style: wide ? { display: 'flex', gap: 22 } : { display: 'flex', justifyContent: 'space-evenly', gap: 8 }, children: entries.map(([text, value, tone, title]) =>
+    jsxs('div', { key: text, title, style: wide ? { display: 'flex', alignItems: 'baseline', gap: 5 } : { minWidth: 0, textAlign: 'center' }, children: [
       jsx('div', { 'aria-label': `${text}: ${Number.isInteger(value) ? value : 'unknown'}`, style: { fontSize: wide ? 24 : 22, fontWeight: 600, lineHeight: 1.1, fontVariantNumeric: 'tabular-nums', color: tone ? TONE[tone] : value === 0 ? TONE.off : 'inherit' }, children: shown(value) }),
       jsx('div', { style: { fontSize: 11, color: TONE.muted }, children: text }),
     ] })) });
@@ -1363,8 +1363,9 @@ function callRow(call, i, layout) {
     style: { display: 'grid', gridTemplateColumns: timed ? 'auto 96px minmax(0, 1fr) auto' : '84px minmax(0, 1fr) auto', gap: 8, fontSize: 11, padding: '1px 0 1px 8px', alignItems: 'baseline',
       color: ink, borderRadius: 3, background: flagged ? 'color-mix(in srgb, var(--ui-yellow, #b7791f) 8%, transparent)' : 'transparent' }, children: [
       timed ? jsx('span', { style: { color: TONE.off, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }, children: clockTime(call.time) }) : null,
-      jsx('span', { style: { ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: flagged ? TONE.warn : 'var(--ui-text-primary)' }, children: call.tool || 'unknown tool' }),
-      jsx('span', { style: { ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: flagged ? TONE.warn : TONE.off }, children: call.target || '' }),
+      // No target: the tool name takes the target's column too, instead of being cut short.
+      jsx('span', { title: call.tool || undefined, style: { ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: flagged ? TONE.warn : 'var(--ui-text-primary)', ...(call.target ? {} : { gridColumn: 'span 2' }) }, children: call.tool || 'unknown tool' }),
+      call.target ? jsx('span', { title: call.target, style: { ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: flagged ? TONE.warn : TONE.off }, children: call.target }) : null,
       flagged ? jsx('span', { style: { fontWeight: 700, fontSize: 10 }, children: call.finding.tag })
         : jsx('span', { style: { whiteSpace: 'nowrap' }, children: STATUS_WORD[call.status] || call.status || '' }),
     ] });

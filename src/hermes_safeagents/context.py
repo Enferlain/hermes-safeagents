@@ -84,7 +84,7 @@ def code_preview(code):
     return f'{text}  (+{rest} lines)' if text and rest > 0 else text
 
 
-def preview(tool, arguments):
+def preview(tool, arguments, _depth=0):
     """One line saying what the call targeted, e.g. ``pytest -q tests/x.py`` or ``src/a.py``; None if unknown.
 
     ``arguments`` is the JSON text or object the model sent. Credential-named values are never previewed."""
@@ -99,6 +99,12 @@ def preview(tool, arguments):
         return _short(arguments, PREVIEW_CHARS)
     if not isinstance(arguments, dict):
         return None
+    # Hermes's tool_call wrapper: {"calls": [{"name", "arguments"}, ...]} shares its id with the inner call,
+    # so the target is the inner calls' own previews (one level deep).
+    if tool == 'tool_call' and _depth == 0 and isinstance(arguments.get('calls'), list):
+        parts = [preview(c.get('name'), c.get('arguments'), 1) for c in arguments['calls'][:3] if isinstance(c, dict)]
+        parts = [part for part in parts if part]
+        return _short(' · '.join(parts), PREVIEW_CHARS) if parts else None
     for key in (PRIMARY.get(tool, ()) if isinstance(tool, str) else ()) + GENERIC:
         value = arguments.get(key)
         if isinstance(value, list) and value and all(isinstance(v, str) for v in value[:5]):
@@ -108,6 +114,8 @@ def preview(tool, arguments):
                 return code_preview(value)
             return _short(value, PREVIEW_CHARS)
     for key, value in list(arguments.items())[:20]:
+        if isinstance(value, list) and value and all(isinstance(v, str) for v in value[:5]):
+            value = ' '.join(value[:5])
         if isinstance(value, str) and value.strip() and not _sensitive(key, value):
             return _short(value, PREVIEW_CHARS)
     return None
