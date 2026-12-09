@@ -17,7 +17,7 @@ def commands():
     python = sys.executable
     return {
         'python': [python, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py', '-v'],
-        'ui': ['node', '--test', 'tests/test_security_ui.mjs'],
+        'ui': ['node', '--test', 'tests/ui/test_plugin_ui.mjs'],
     }
 
 

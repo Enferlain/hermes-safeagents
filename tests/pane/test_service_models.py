@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
-PKG = ROOT.parent / 'src' / 'hermes_safeagents'
+PKG = ROOT.parents[1] / 'src' / 'hermes_safeagents'
 
 
 def load(name, path):
@@ -18,7 +18,7 @@ def load(name, path):
     return module
 
 
-decision_models = load('_security_test_decision_models', PKG / 'decision_models.py')
+decision_models = load('_security_test_decision_models', PKG / 'judge' / 'decision_models.py')
 
 
 class ModelContracts(unittest.TestCase):
@@ -30,13 +30,11 @@ class ModelContracts(unittest.TestCase):
         # Fixture package dir: deployed-layout isolation for trusted loads and
         # stub scripts, same as SecurityTests.
         self.pkg = Path(self.temp.name) / 'pkg'
-        self.pkg.mkdir()
-        for source in sorted(PKG.glob('*.py')):
-            shutil.copyfile(source, self.pkg / source.name)
+        shutil.copytree(PKG, self.pkg, ignore=shutil.ignore_patterns('__pycache__'))
         self.store = self.repo / 'trial/private-observation'
         self.store.mkdir(parents=True, mode=0o700)
         self.home.mkdir()
-        self.module = load('security_model_contract_service', self.pkg / 'service.py')
+        self.module = load('security_model_contract_service', self.pkg / 'pane' / 'service.py')
         self.service = self.module.SecurityService(self.repo, self.home)
 
     def write(self, name, rows):
@@ -71,7 +69,7 @@ class ModelContracts(unittest.TestCase):
         executable = self.repo / '.venv-trial/bin/python'
         executable.parent.mkdir(parents=True)
         executable.symlink_to(sys.executable)
-        (self.pkg / 'replay_model.py').write_text(
+        (self.pkg / 'judge' / 'replay_model.py').write_text(
             'import argparse\np=argparse.ArgumentParser()\np.add_argument("--model",required=True)\n'
             'a=p.parse_args()\nprint("selected="+a.model,flush=True)\n', encoding='utf-8')
         client = self.client()
@@ -242,7 +240,7 @@ assert before == sys.path
 print('trusted import isolated: OK')
 '''
         result = subprocess.run([sys.executable, '-I', '-c', script,
-                str(self.pkg / 'service.py'), str(self.repo), str(self.home)],
+                str(self.pkg / 'pane' / 'service.py'), str(self.repo), str(self.home)],
                 cwd=self.temp.name, capture_output=True, text=True, check=False, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'trusted import isolated: OK')

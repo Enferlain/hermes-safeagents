@@ -78,26 +78,34 @@ Hermes plugin for local, **log-only** security observation. It never changes
 enforcement, never executes captured calls, and keeps private records on this machine.
 See README.md for the module map.
 
-- `src/hermes_safeagents/` deploys as a **flat copy**: backend to
-  `~/.hermes/plugins/hermes-safeagents/`, `desktop/plugin.js` to the Windows desktop
-  plugin directory. There is no build step; `plugin.js` ships as one file.
+- `src/hermes_safeagents/` is organized by role: `hooks/` (runs inside Hermes),
+  `pane/` (pane backend), `judge/` (judge and replay scripts), `shared/`, plus
+  `dashboard/` and `desktop/`, whose locations Hermes fixes.
+- `scripts/deploy.py` installs the tracked tree to `~/.hermes/plugins/hermes-safeagents/`
+  (dry run unless `--apply`; backs up first; removes code files the tree no longer ships)
+  and optionally `desktop/plugin.js` to the Windows desktop plugin folder. There is no
+  build step; `plugin.js` ships as one file.
 - Runtime state lives in `~/.hermes/hermes-safeagents/` (the "state root";
   `trial/private-observation/`, `trial/journal.jsonl`, `trial/logs/`, `.venv-trial/`),
   never in a checkout. Default Hermes profile only.
 - `__init__.register` installs hooks: `telemetry` always; `evidence` and `shadow`
   only with `HERMES_SAFEAGENTS_EVIDENCE=1` / `HERMES_SAFEAGENTS_SHADOW=1`.
-- The pane talks to `dashboard/plugin_api.py`, which loads `service.py`.
+- The pane talks to `dashboard/plugin_api.py`, which loads `pane/service.py`.
+- `tests/` mirrors the package folders; `tests/ui/` covers `plugin.js`. Suites import
+  fixtures across folders with absolute imports (`from hooks.test_shadow import Base`).
 
 ## Conventions & Patterns
 
 - **`.gitignore` is an exact allowlist.** A new module, doc, script or workflow stays
   untracked until it is added there. Check `git status --ignored` after adding files.
-- **Trusted modules load siblings by file path**
-  (`importlib.util.spec_from_file_location(..., Path(__file__).with_name('x.py'))`),
-  so they work as a flat copy and never import from `sys.path`, the state root or an
-  evaluation checkout. Follow the same pattern for new cross-module imports. Only
-  `__init__.py` uses relative imports. `replay_model.py`, `judge_adapter.py` and
-  `replay_qev.py` are scripts run from their own directory.
+- **Trusted modules load each other by file path**: `Path(__file__).with_name('x.py')`
+  within a folder, `Path(__file__).resolve().parents[1] / 'shared' / 'x.py'` across folders
+  (`pane/service.py` has `PLUGIN_ROOT` and `_sibling(name, folder)`). The installed folder
+  name has a hyphen, so it is not importable, and modules must never import from
+  `sys.path`, the state root or an evaluation checkout. Relative imports are used only
+  when a module is loaded as part of the package (`if __package__:`), with the by-path
+  load as fallback. `judge/` scripts run standalone and import their `judge/` siblings
+  directly.
 - **Hooks must never block Hermes.** `pre_tool_call` is fail-closed in Hermes: callbacks
   return `None`, never raise, and only enqueue; I/O happens on the writer thread.
 - **Privacy.** Records are owner-only (dir 0700, files 0600, symlinks refused).

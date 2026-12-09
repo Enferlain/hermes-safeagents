@@ -18,11 +18,11 @@ LOG = logging.getLogger('hermes-safeagents')
 
 
 if __package__:
-    from .identity import identifier
+    from ..shared.identity import identifier
 else:
     # File-path fixture loaders do not provide a package for relative imports.
     _identity_spec = importlib.util.spec_from_file_location(
-        'hermes_safeagents_identity', Path(__file__).with_name('identity.py'))
+        'hermes_safeagents_identity', Path(__file__).resolve().parents[1] / 'shared' / 'identity.py')
     _identity = importlib.util.module_from_spec(_identity_spec)
     _identity_spec.loader.exec_module(_identity)
     identifier = _identity.identifier

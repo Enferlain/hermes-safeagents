@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 # Trusted runtime modules ship in the package; load them from there.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents' / 'judge'))
 from decision_models import model_path as decision_model_path
 
-from test_observe import FixtureStore, capture
+from judge.test_observe import FixtureStore, capture
 
 
 class ReplayModelTests(unittest.TestCase):

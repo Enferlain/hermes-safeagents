@@ -1,4 +1,4 @@
-"""Generate src/hermes_safeagents/finding_titles.json from the installed SafeAgents/atif-scan checks.
+"""Generate src/hermes_safeagents/pane/finding_titles.json from the installed SafeAgents/atif-scan checks.
 
 Run with the trial venv's Python (the one the managed proxy uses):
 
@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents' / 'finding_titles.json'
+OUT = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents' / 'pane' / 'finding_titles.json'
 
 
 def main():

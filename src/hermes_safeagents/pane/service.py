@@ -22,11 +22,14 @@ from urllib.parse import urlsplit
 
 import httpx
 
+# The installed plugin directory: hooks/, pane/, judge/, shared/ sit under it.
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+
 try:
-    from .identity import identifier
+    from ..shared.identity import identifier
 except ImportError:
     import importlib.util
-    _identity_spec = importlib.util.spec_from_file_location('_security_identity', Path(__file__).with_name('identity.py'))
+    _identity_spec = importlib.util.spec_from_file_location('_security_identity', PLUGIN_ROOT / 'shared' / 'identity.py')
     _identity = importlib.util.module_from_spec(_identity_spec)
     _identity_spec.loader.exec_module(_identity)
     identifier = _identity.identifier
@@ -42,14 +45,14 @@ def journal_id(path_hash, index, row):
     return f'journal:{path_hash}:{index}:{content_hash}'
 
 
-def _sibling(name):
-    """Load a sibling module by path (the installed plugin directory is not an importable package name).
+def _sibling(name, folder='pane'):
+    """Load a plugin module by path (the installed plugin directory is not an importable package name).
     Locked, and published only after it executed, so concurrent first requests never see a partial module."""
     import importlib.util as _util
     key = f'_hermes_safeagents_{name}'
     with _SIBLING_LOCK:
         if key not in sys.modules:
-            spec = _util.spec_from_file_location(key, Path(__file__).with_name(f'{name}.py'))
+            spec = _util.spec_from_file_location(key, PLUGIN_ROOT / folder / f'{name}.py')
             module = _util.module_from_spec(spec)
             spec.loader.exec_module(module)
             sys.modules[key] = module
@@ -114,10 +117,9 @@ def score(value):
 
 @lru_cache(maxsize=1)
 def model_catalog():
-    """One trusted catalogue; deployment copies the same file beside this service."""
+    """One trusted catalogue, shipped in the plugin's judge/ folder."""
     import importlib.util
-    local = Path(__file__).with_name('decision_models.py')
-    path = local if local.is_file() else Path(__file__).resolve().parents[1] / 'decision_models.py'
+    path = PLUGIN_ROOT / 'judge' / 'decision_models.py'
     SecurityService._safe_path(path)
     spec = importlib.util.spec_from_file_location('_security_decision_models', path)
     module = importlib.util.module_from_spec(spec)
@@ -157,7 +159,7 @@ class SecurityService:
         self.repo_root = Path(repo_root or Path.home() / '.hermes/hermes-safeagents').absolute()
         # Trusted runtime code ships with this package and always loads from its own
         # directory, never from the state root or the evaluation checkout.
-        self.package_root = Path(__file__).resolve().parent
+        self.package_root = PLUGIN_ROOT
         self.venv_python = self.repo_root / '.venv-trial/bin/python'
         self.hermes_home = Path(hermes_home or os.environ.get('HERMES_HOME') or Path.home() / '.hermes').absolute()
         self.store_path = self.repo_root / 'trial/private-observation'
@@ -187,14 +189,14 @@ class SecurityService:
                       '--offline', '--alias', 'decision-bench'],
              'env': {}, 'log': logs / 'llama-18872.log', 'wait_port': True},
             {'id': 'judge', 'label': 'Judge adapter', 'port': 18873, 'requires': 'model',
-             'argv': [str(venv_python), str(self.package_root / 'judge_adapter.py'), '18873', '--model', 'lite'],
+             'argv': [str(venv_python), str(self.package_root / 'judge' / 'judge_adapter.py'), '18873', '--model', 'lite'],
              'env': {}, 'log': logs / 'judge-18873.log'},
             {'id': 'proxy', 'label': 'SafeAgents proxy', 'port': 8788,
              'argv': [str(venv_python), '-m', 'safeagents.cli', 'start', 'https://api.z.ai', '8788',
                       '--log-only', '--judge-url', 'http://127.0.0.1:18873',
                       '--journal', 'trial/journal.jsonl',
                       # Self-protection for this plugin's own files, settings and API (selfguard.py).
-                      '--plugin', f"{self.package_root / 'selfguard.py'}:checks"],
+                      '--plugin', f"{self.package_root / 'shared' / 'selfguard.py'}:checks"],
              'env': {'SSL_CERT_FILE': '/etc/ssl/certs/ca-certificates.crt'}, 'log': None},
         ]
 
@@ -704,7 +706,7 @@ class SecurityService:
             return out
         try:
             try:
-                result = subprocess.run([str(self.venv_python), '-I', str(self.package_root / 'locate_match.py')],
+                result = subprocess.run([str(self.venv_python), '-I', str(self.package_root / 'pane' / 'locate_match.py')],
                                         input=json.dumps({'items': batch}), capture_output=True, text=True,
                                         timeout=self.MATCH_HELPER_TIMEOUT_S, cwd=self.repo_root, check=False)
                 reply = json.loads(result.stdout[:32 * 1024 * 1024] or '{}') if result.returncode == 0 else {}
@@ -758,7 +760,7 @@ class SecurityService:
 
     def overview(self, session_id=None):
         """Ready-to-draw projection for the redesigned pane (overview.py); read-only."""
-        overview, selfguard = _sibling('overview'), _sibling('selfguard')
+        overview, selfguard = _sibling('overview'), _sibling('selfguard', 'shared')
         records, subsystems = self._snapshot()  # one snapshot for status and events
         events = self._events_or_none(records, subsystems)
         status = self._status(session_id, records, subsystems, events)
@@ -1174,7 +1176,7 @@ class SecurityService:
                 raise SecurityError(503, {'healthy': False, 'subsystems': subsystems})
             lockfile = None
             try:
-                script = self.package_root / 'replay_model.py'
+                script = self.package_root / 'judge' / 'replay_model.py'
                 self._safe_path(script)
                 if not script.is_file():
                     raise OSError('missing trusted replay')
@@ -1230,7 +1232,7 @@ class SecurityService:
 
     def _load_trusted(self, name):
         import importlib.util
-        path = self.package_root / (name + '.py')
+        path = self.package_root / 'judge' / (name + '.py')
         self._safe_path(path)
         self._safe_path(path.with_name('decision_models.py'))
         spec = importlib.util.spec_from_file_location('_security_trusted_' + name, path)

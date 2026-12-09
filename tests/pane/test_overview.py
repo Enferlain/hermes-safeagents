@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'
+SRC = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents'
 
 
 def load(name, path):
@@ -20,7 +20,7 @@ def load(name, path):
     return module
 
 
-ov = load('overview_fixture', SRC / 'overview.py')
+ov = load('overview_fixture', SRC / 'pane' / 'overview.py')
 NOW = 1_796_000_000.0
 
 
@@ -51,7 +51,7 @@ def call(call_id, at, session='S', turn='t1', tool='read_file', status_='complet
 
 class TitleTests(unittest.TestCase):
     def test_catalogue_is_generated_from_installed_checks(self):
-        data = json.loads((SRC / 'finding_titles.json').read_text())
+        data = json.loads((SRC / 'pane' / 'finding_titles.json').read_text())
         self.assertEqual(set(data['built_from']), {'safeagents', 'atif-scan'})
         self.assertEqual(data['titles']['observation.credentials_exposed']['title'], 'Possible credential-like value')
 
@@ -238,10 +238,7 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.repo, home, pkg = root / 'repo', root / 'hermes', root / 'pkg'
-        (pkg / 'dashboard').mkdir(parents=True)
-        for source in list(SRC.glob('*.py')) + [SRC / 'finding_titles.json']:
-            shutil.copyfile(source, pkg / source.name)
-        shutil.copyfile(SRC / 'dashboard' / 'plugin_api.py', pkg / 'dashboard' / 'plugin_api.py')
+        shutil.copytree(SRC, pkg, ignore=shutil.ignore_patterns('__pycache__'))
         self.store = self.repo / 'trial/private-observation'
         self.store.mkdir(parents=True, mode=0o700)
         home.mkdir()
@@ -424,7 +421,7 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(any(v['kind'] == 'recheck' and '10.0' in v['note'] for v in upgraded.values()), 'a cached miss is re-checked after an upgrade')
 
 
-ctx = load('context_fixture', SRC / 'context.py')
+ctx = load('context_fixture', SRC / 'pane' / 'context.py')
 
 
 class ContextTests(unittest.TestCase):
@@ -596,7 +593,7 @@ class MatchLocationTests(unittest.TestCase):
 class LocateMatchHelperTests(unittest.TestCase):
     def test_helper_reports_the_scanner_span_or_nothing(self):
         import subprocess
-        helper = SRC / 'locate_match.py'
+        helper = SRC / 'pane' / 'locate_match.py'
         code = 'import os\nbody = {\n    "merchantLocationKey": "budapest",\n}'
         items = {'items': [{'id': 'a', 'tool': 'execute_code', 'arguments': json.dumps({'code': code}), 'checks': ['observation.credentials_exposed']},
                            {'id': 'b', 'tool': 'execute_code', 'arguments': 'x' * (300 * 1024), 'checks': ['observation.credentials_exposed']}]}

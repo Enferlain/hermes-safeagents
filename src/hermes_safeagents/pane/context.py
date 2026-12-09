@@ -15,11 +15,11 @@ import sqlite3
 from contextlib import closing
 
 if __package__:
-    from .shadow import _redact_text, _sensitive, bounded_arguments
+    from ..hooks.shadow import _redact_text, _sensitive, bounded_arguments
 else:  # file-path loaders (service._sibling, tests)
     import importlib.util as _util
     from pathlib import Path as _Path
-    _spec = _util.spec_from_file_location('hermes_safeagents_shadow_for_context', _Path(__file__).with_name('shadow.py'))
+    _spec = _util.spec_from_file_location('hermes_safeagents_shadow_for_context', _Path(__file__).resolve().parents[1] / 'hooks' / 'shadow.py')
     _shadow = _util.module_from_spec(_spec)
     _spec.loader.exec_module(_shadow)
     _redact_text, _sensitive, bounded_arguments = _shadow._redact_text, _shadow._sensitive, _shadow.bounded_arguments

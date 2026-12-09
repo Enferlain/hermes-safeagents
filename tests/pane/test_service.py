@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
-PKG = ROOT.parent / 'src' / 'hermes_safeagents'
+PKG = ROOT.parents[1] / 'src' / 'hermes_safeagents'
 PYTHON = sys.executable  # never a machine-specific path: CI has no Nix store
 
 
@@ -32,13 +32,11 @@ class SecurityTests(unittest.TestCase):
         # way the deployed plugin does, keeping trusted loads and stub scripts
         # isolated from the real source tree.
         self.pkg = Path(self.temp.name) / 'pkg'
-        self.pkg.mkdir()
-        for source in sorted(PKG.glob('*.py')):
-            shutil.copyfile(source, self.pkg / source.name)
+        shutil.copytree(PKG, self.pkg, ignore=shutil.ignore_patterns('__pycache__'))
         self.store = self.repo / 'trial/private-observation'
         self.store.mkdir(parents=True, mode=0o700)
         self.home.mkdir()
-        self.mod = load('security_test_service', self.pkg / 'service.py')
+        self.mod = load('security_test_service', self.pkg / 'pane' / 'service.py')
         self.service = self.mod.SecurityService(repo_root=self.repo, hermes_home=self.home)
 
     def write(self, name, rows):
@@ -91,7 +89,7 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status['observation']['state'], 'unknown')
 
     def test_payloadless_producer_error_does_not_poison_good_captures(self):
-        observation = load('security_test_observation', PKG / 'observation.py')
+        observation = load('security_test_observation', PKG / 'judge' / 'observation.py')
         store = observation.Store(self.store)
         good = observation.new_capture(
             {'state': {'secret': 'TOPSECRET'}, 'questions': {'block': 'fixture policy'}},
@@ -124,7 +122,7 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual((self.store / 'calls.jsonl').stat().st_mode & 0o777, 0o600)
 
     def test_null_capture_hashes_require_explicit_payloadless_error(self):
-        observation = load('security_test_observation', PKG / 'observation.py')
+        observation = load('security_test_observation', PKG / 'judge' / 'observation.py')
         failure = observation.new_capture(None, None, .88, {}, error='ValueError')
         malformed = [dict(failure, payload={}), dict(failure, error=None),
                      dict(failure, error=''), dict(failure, error='TOPSECRET exception text'),
@@ -194,7 +192,7 @@ class SecurityTests(unittest.TestCase):
         executable = self.repo / '.venv-trial/bin/python'
         executable.parent.mkdir(parents=True)
         executable.symlink_to(PYTHON)
-        script = self.pkg / 'replay_model.py'
+        script = self.pkg / 'judge' / 'replay_model.py'
         script.write_text('import time; print("TOPSECRET", flush=True); time.sleep(.4)\n')
         client = self.client()
         self.assertEqual(client.get('/replay').json()['state'], 'idle')
@@ -230,7 +228,7 @@ class SecurityTests(unittest.TestCase):
         executable = self.repo / '.venv-trial/bin/python'
         executable.parent.mkdir(parents=True)
         executable.symlink_to(sys.executable)
-        (self.pkg / 'replay_model.py').write_text('import time; time.sleep(30)\n')
+        (self.pkg / 'judge' / 'replay_model.py').write_text('import time; time.sleep(30)\n')
         def stop(process):
             if process.poll() is None:
                 process.terminate()
@@ -363,7 +361,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotEqual(first['id'], legacy)
         self.assertIsNone(first['human_label'])
         self.assertEqual(client.post('/label', json={'id': first['id'], 'value': 'authorized'}).status_code, 200)
-        cli = load('journal_identity_cli', self.pkg / 'observe.py')
+        cli = load('journal_identity_cli', self.pkg / 'judge' / 'observe.py')
         self.assertEqual(cli.journal_rows([journal], [capture])[1][0]['id'], first['id'])
         # Whitespace/key order and later appends do not invalidate the original review.
         journal.write_text(json.dumps(row, sort_keys=True, separators=(',', ':')) + '\n'
@@ -640,7 +638,7 @@ class StackControlTests(unittest.TestCase):
             probe.bind(('127.0.0.1', 0))
             self.ports.append(probe.getsockname()[1])
             probe.close()
-        self.mod = load('security_test_stack', PKG / 'service.py')
+        self.mod = load('security_test_stack', PKG / 'pane' / 'service.py')
         self.service = self.mod.SecurityService(
             repo_root=self.repo, hermes_home=self.home,
             stack_components=self._components())
@@ -868,13 +866,11 @@ class CorrelationTests(unittest.TestCase):
         self.home = Path(self.temp.name) / 'hermes'
         # Fixture package dir, same deployed-layout isolation as SecurityTests.
         self.pkg = Path(self.temp.name) / 'pkg'
-        self.pkg.mkdir()
-        for source in sorted(PKG.glob('*.py')):
-            shutil.copyfile(source, self.pkg / source.name)
+        shutil.copytree(PKG, self.pkg, ignore=shutil.ignore_patterns('__pycache__'))
         self.store = self.repo / 'trial/private-observation'
         self.store.mkdir(parents=True, mode=0o700)
         self.home.mkdir()
-        self.mod = load('security_test_correlation', self.pkg / 'service.py')
+        self.mod = load('security_test_correlation', self.pkg / 'pane' / 'service.py')
         self.service = self.mod.SecurityService(repo_root=self.repo, hermes_home=self.home)
 
     def write(self, name, rows):

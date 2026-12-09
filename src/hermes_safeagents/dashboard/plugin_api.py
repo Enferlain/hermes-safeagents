@@ -29,7 +29,7 @@ class PrivateRoute(APIRoute):
 # Direct-path loading supports the installed kebab-case plugin directory.
 _name = '_hermes_safeagents_service'
 if _name not in sys.modules:
-    _spec = importlib.util.spec_from_file_location(_name, Path(__file__).resolve().parents[1] / 'service.py')
+    _spec = importlib.util.spec_from_file_location(_name, Path(__file__).resolve().parents[1] / 'pane' / 'service.py')
     _module = importlib.util.module_from_spec(_spec)
     sys.modules[_name] = _module
     _spec.loader.exec_module(_module)

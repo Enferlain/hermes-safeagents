@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import vm from 'node:vm';
-const file = new URL('../src/hermes_safeagents/desktop/plugin.js', import.meta.url);
+const file = new URL('../../src/hermes_safeagents/desktop/plugin.js', import.meta.url);
 const replayModels = [{ id: 'lite', label: 'D3 Lite' }, { id: 'qev', label: 'QEV' }];
 const scoreFixture = (role, id, score, extra = {}) => ({ role, model: { ...(replayModels.find(model => model.id === id) || { id: null, label: 'Unknown model' }), model_file_sha256: 'a'.repeat(64), native_template_sha256: 'b'.repeat(64) }, score, threshold: 0.88, would_flag: null, error: false, time: 1794355200, provisional: true, ...extra });
 const replayButton = (h, tree = h.draw()) => h.nodes(tree).find(n => isButton(n, 'Replay pending captures'));

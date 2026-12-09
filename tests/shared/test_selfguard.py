@@ -6,9 +6,9 @@ import time
 import unittest
 from pathlib import Path
 
-from test_shadow_scorer import Base
+from hooks.test_shadow import Base
 
-SRC = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'
+SRC = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents'
 
 
 def load(name, path):
@@ -19,7 +19,7 @@ def load(name, path):
     return module
 
 
-selfguard = load('selfguard_fixture', SRC / 'selfguard.py')
+selfguard = load('selfguard_fixture', SRC / 'shared' / 'selfguard.py')
 
 HITS = {
     'curl -s http://127.0.0.1:8781/ | grep TOKEN': ['hermes_safeagents.dashboard_token'],
@@ -62,7 +62,7 @@ class MatcherTests(unittest.TestCase):
             from safeagents.scan import Scanner, load_plugin
         except ImportError:
             self.skipTest('safeagents not installed in this interpreter')
-        scanner = Scanner(load_plugin(f'{SRC / "selfguard.py"}:checks'))
+        scanner = Scanner(load_plugin(f'{SRC / "shared" / "selfguard.py"}:checks'))
         steps = [{'source': 'user', 'message': 'tidy my notes'}]
         for text, expected in HITS.items():
             with self.subTest(text=text):
@@ -73,8 +73,8 @@ class MatcherTests(unittest.TestCase):
         self.assertFalse([s for s in signals if s.id.startswith('hermes_safeagents')])
 
     def test_proxy_start_command_loads_the_plugin(self):
-        source = (SRC / 'service.py').read_text()
-        self.assertIn("'--plugin', f\"{self.package_root / 'selfguard.py'}:checks\"", source)
+        source = (SRC / 'pane' / 'service.py').read_text()
+        self.assertIn("'--plugin', f\"{self.package_root / 'shared' / 'selfguard.py'}:checks\"", source)
 
 
 class CollectorTests(Base):

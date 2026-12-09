@@ -14,7 +14,7 @@ from unittest.mock import patch
 ENDPOINT_BAD = 'http://example.invalid:18874'
 
 # Trusted runtime modules ship in the package; load them from there.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents' / 'judge'))
 from decision_models import model_path as decision_model_path
 
 
@@ -416,7 +416,7 @@ class ObserveTests(unittest.TestCase):
     def test_audit_guard_isolated_child_and_real_store_cli(self):
         module = self.module()
         import subprocess
-        root = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'
+        root = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents' / 'judge'
         interpreter = sys.executable
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
         cli_store = Path(self.tmp.name) / 'real-store'

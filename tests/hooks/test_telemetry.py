@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 
-PATH = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents' / 'telemetry.py'
+PATH = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents' / 'hooks' / 'telemetry.py'
 
 class TelemetryTests(unittest.TestCase):
     def module(self):
@@ -19,7 +19,7 @@ class TelemetryTests(unittest.TestCase):
         return module
 
     def test_shared_identifier_preserves_valid_values_without_truncation(self):
-        identity_path = PATH.with_name('identity.py')
+        identity_path = PATH.parents[1] / 'shared' / 'identity.py'
         self.assertTrue(identity_path.exists(), 'shared identity module must exist')
         spec = importlib.util.spec_from_file_location('security_identity_fixture', identity_path)
         identity = importlib.util.module_from_spec(spec)
@@ -335,17 +335,17 @@ class TelemetryTests(unittest.TestCase):
         from unittest.mock import patch
         import sys
         from types import SimpleNamespace
-        init_path = PATH.parent / '__init__.py'
+        init_path = PATH.parents[1] / '__init__.py'
         self.assertTrue(init_path.exists(), 'plugin registration must exist')
         with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
             home = Path(tmp)
             spec = importlib.util.spec_from_file_location('security_plugin_fixture', init_path,
-                                                         submodule_search_locations=[str(PATH.parent)])
+                                                         submodule_search_locations=[str(PATH.parents[1])])
             module = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = module
             spec.loader.exec_module(module)
-            self.assertIs(sys.modules[spec.name + '.telemetry'].identifier,
-                          sys.modules[spec.name + '.identity'].identifier)
+            self.assertIs(sys.modules[spec.name + '.hooks.telemetry'].identifier,
+                          sys.modules[spec.name + '.shared.identity'].identifier)
             hooks = {}
             class Context:
                 def register_hook(self, name, callback): hooks[name] = callback

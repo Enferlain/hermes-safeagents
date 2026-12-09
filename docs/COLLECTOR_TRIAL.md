@@ -32,19 +32,11 @@ PLUGIN=~/.hermes/plugins/hermes-safeagents
 #    Stop here if either check prints STOP.
 ( cd "$REPO" && test -z "$(git status --porcelain)" ) || echo "STOP: uncommitted or untracked files"
 ( cd "$REPO" && TMPDIR=$(mktemp -d) python scripts/check.py ) || echo "STOP: checks failed"
-COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
-BACKUP=~/.hermes/hermes-safeagents/backups/plugin-6ad978a-before-$COMMIT-$(date +%Y%m%d%H%M)   # outside the plugins dir
+git -C "$REPO" rev-parse --short HEAD   # record the installed commit
 
-# 1. Back up the installed code (owner-only).
-mkdir -p "$BACKUP" && chmod 700 "$(dirname "$BACKUP")" "$BACKUP"
-cp -a "$PLUGIN"/*.py "$PLUGIN"/plugin.yaml "$BACKUP"/
-
-# 2. Install the six files and confirm by hash.
-for f in __init__.py evidence.py shadow.py telemetry.py service.py observe.py; do
-  install -m 0644 "$REPO/src/hermes_safeagents/$f" "$PLUGIN/$f"
-  cmp "$REPO/src/hermes_safeagents/$f" "$PLUGIN/$f" || echo "MISMATCH $f"
-done
-rm -rf "$PLUGIN/__pycache__"
+# 1–2. Back up the installed plugin and install the tree, checked by hash.
+#      Read the dry-run plan first; --apply prints the backup directory.
+( cd "$REPO" && python scripts/deploy.py ) && ( cd "$REPO" && python scripts/deploy.py --apply )
 
 # 3. Enable the collector only, in the gateway environment.
 mkdir -p ~/.config/systemd/user/hermes-wsl-gateway.service.d
@@ -66,7 +58,7 @@ STORE=~/.hermes/hermes-safeagents/trial/private-observation
 stat -c '%a %n' "$STORE" "$STORE"/authorization-evidence.jsonl   # expect 700 and 600
 test ! -e "$STORE/authorization-shadow.jsonl" && echo "scorer off: OK"
 LOGS=(); for f in ~/.hermes/logs/agent.log*; do LOGS+=(--agent-log "$f"); done   # current + rotated logs
-python ~/Projects/hermes-safeagents/src/hermes_safeagents/observe.py --store "$STORE" evidence-report "${LOGS[@]}"
+python ~/Projects/hermes-safeagents/src/hermes_safeagents/judge/observe.py --store "$STORE" evidence-report "${LOGS[@]}"
 ```
 
 The report prints counts only, never recorded text. From the agent logs it reads only the session id and time of `origin=background_review` turn-start lines.
@@ -130,10 +122,12 @@ systemctl --user daemon-reload
 # 2. Restart the gateway (approval as for deploy). The collector is no longer registered.
 systemctl --user restart hermes-wsl-gateway
 
-# 3. Optional: restore the previous code (6ad978a).
-PLUGIN=~/.hermes/plugins/hermes-safeagents; BACKUP=<the backup directory from deploy step 1>
-for f in __init__.py telemetry.py service.py observe.py; do install -m 0644 "$BACKUP/$f" "$PLUGIN/$f"; done
-rm -f "$PLUGIN/evidence.py" "$PLUGIN/shadow.py"; rm -rf "$PLUGIN/__pycache__"
+# 3. Optional: restore the previous code from the backup that deploy.py printed.
+PLUGIN=~/.hermes/plugins/hermes-safeagents; BACKUP=<the backup directory from deploy step 1-2>
+#    Or, from a checkout of the previous commit (if it has scripts/deploy.py): python scripts/deploy.py --apply
+cp -a "$BACKUP"/. "$PLUGIN"/
+#    If the backup predates the hooks/pane/judge/shared layout, remove the folders it does not have:
+for d in hooks pane judge shared; do [ -e "$BACKUP/$d" ] || rm -rf "$PLUGIN/$d"; done
 # ...then restart the gateway once more.
 
 # 4. Optional, owner's call: delete the recorded evidence.

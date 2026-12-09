@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-SRC = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'
+SRC = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents'
 UPSTREAM = Path('/home/imi/Projects/safeagents-eval/trial/upstream/src/safeagents/judge.py')
 EVIDENCE = 'authorization-evidence.jsonl'
 
@@ -26,8 +26,8 @@ def load(name, path):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.ev = load('evidence_fixture', SRC / 'evidence.py')
-        self.tel = load('evidence_telemetry_fixture', SRC / 'telemetry.py')
+        self.ev = load('evidence_fixture', SRC / 'hooks' / 'evidence.py')
+        self.tel = load('evidence_telemetry_fixture', SRC / 'hooks' / 'telemetry.py')
         self.tmp = tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'])
         self.addCleanup(self.tmp.cleanup)
         self.store = Path(self.tmp.name) / 'store'

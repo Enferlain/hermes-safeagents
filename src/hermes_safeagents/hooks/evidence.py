@@ -26,10 +26,10 @@ SELF_SCAN_CHARS = 1 << 18  # total string/key characters scanned for self-protec
 
 def _load_selfguard():
     if __package__:
-        from . import selfguard
+        from ..shared import selfguard
         return selfguard
     import importlib.util as util  # file-path loaders (tests, observe.py)
-    spec = util.spec_from_file_location('hermes_safeagents_selfguard', Path(__file__).with_name('selfguard.py'))
+    spec = util.spec_from_file_location('hermes_safeagents_selfguard', Path(__file__).resolve().parents[1] / 'shared' / 'selfguard.py')
     module = util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

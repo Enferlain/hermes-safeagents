@@ -7,8 +7,9 @@ context: |
   failing pre_tool_call as a block.
   Private records stay local and owner-only; designs must say what is stored, how it is redacted
   and how it is bounded.
-  The package deploys as a flat copy of src/hermes_safeagents/ (backend in WSL, plugin.js on
-  Windows); trusted modules load siblings by file path, and runtime state lives under
+  The package is organized by role (hooks/, pane/, judge/, shared/) and installed by
+  scripts/deploy.py (backend in WSL, plugin.js on Windows); trusted modules load each other by
+  file path, and runtime state lives under
   ~/.hermes/hermes-safeagents/, default Hermes profile only.
   Tasks include offline tests runnable by scripts/check.py; new tracked files need a .gitignore
   allowlist entry.

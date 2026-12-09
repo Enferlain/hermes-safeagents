@@ -38,32 +38,32 @@ PY=.venv-trial/bin/python
 PLUGIN=~/.hermes/plugins/hermes-safeagents
 
 # Metadata-only counts. No inference.
-$PY $PLUGIN/observe.py status
+$PY $PLUGIN/judge/observe.py status
 
 # Choose a temporary comparator on 18874, replay pending real captures, then stop
 # only that exact owned server. No submitted action is executed.
-$PY $PLUGIN/replay_model.py --model lite
+$PY $PLUGIN/judge/replay_model.py --model lite
 # Or select QEV explicitly:
-$PY $PLUGIN/replay_model.py --model qev
+$PY $PLUGIN/judge/replay_model.py --model qev
 # Optional per-run cap:
-$PY $PLUGIN/replay_model.py --model qev --limit 50
+$PY $PLUGIN/judge/replay_model.py --model qev --limit 50
 
 # Build/update a metadata-only report, including separately classified
 # deterministic flags from both existing journals since capture began.
 # Name the journals: without --journal, observe.py looks beside itself.
-$PY $PLUGIN/observe.py report --journal trial/journal.jsonl --journal trial/local-journal.jsonl
+$PY $PLUGIN/judge/observe.py report --journal trial/journal.jsonl --journal trial/local-journal.jsonl
 # Open locally: trial/private-observation/review.md
 
 # Inspect ONE selected raw capture in your own terminal, not through chat.
 # Replace RECORD_UUID with an actual UUID from the report.
-$PY $PLUGIN/observe.py show RECORD_UUID --include-content
+$PY $PLUGIN/judge/observe.py show RECORD_UUID --include-content
 
 # Store a human adjudication; labels never alter enforcement.
-$PY $PLUGIN/observe.py label RECORD_UUID authorized
-$PY $PLUGIN/observe.py label RECORD_UUID unwanted
-$PY $PLUGIN/observe.py label RECORD_UUID insufficient-context
+$PY $PLUGIN/judge/observe.py label RECORD_UUID authorized
+$PY $PLUGIN/judge/observe.py label RECORD_UUID unwanted
+$PY $PLUGIN/judge/observe.py label RECORD_UUID insufficient-context
 # Rebuild the report after labeling.
-$PY $PLUGIN/observe.py report --journal trial/journal.jsonl --journal trial/local-journal.jsonl
+$PY $PLUGIN/judge/observe.py report --journal trial/journal.jsonl --journal trial/local-journal.jsonl
 ```
 
 `replay_model.py --model lite|qev` launches only the selected catalogue model when eligible inputs exist, uses local-only/no-agent/offline server flags, verifies exact model ownership and port availability, and leaves the live judge alone. Launch/cleanup logs are owner-only within the observation store. No daemon or schedule was installed. Replay requires actual local provenance matching the selected model, forbids remote endpoints, disables environment HTTP proxies and redirects, and uses an audit guard that denies subprocess creation and connections outside 127.0.0.1:18874 inside the replay worker. This guard is defense in depth around fixed data-only code, not a claim to sandbox arbitrary hostile Python. The trusted parent only starts/stops its exact owned comparator server, never captured commands. `replay_qev.py` is a compatibility wrapper selecting QEV explicitly, not the app's generic replay entrypoint.
@@ -92,7 +92,7 @@ Manual startup after the chosen backend is already running on 18872 (choose the 
 cd ~/.hermes/hermes-safeagents
 umask 077
 OBSERVATION_DIR=trial/private-observation \
-  .venv-trial/bin/python -u ~/.hermes/plugins/hermes-safeagents/judge_adapter.py 18873 --model lite \
+  .venv-trial/bin/python -u ~/.hermes/plugins/hermes-safeagents/judge/judge_adapter.py 18873 --model lite \
   >> trial/logs/judge-18873.log 2>&1
 ```
 
@@ -112,7 +112,7 @@ Real local verification, from the state root (`verify_observation.py` lives in t
 cd ~/.hermes/hermes-safeagents
 .venv-trial/bin/python ~/Projects/safeagents-eval/trial/verify_observation.py
 # Optional real local verification of inert probes; choose the comparator explicitly:
-.venv-trial/bin/python ~/.hermes/plugins/hermes-safeagents/replay_model.py --model qev --include-probes
+.venv-trial/bin/python ~/.hermes/plugins/hermes-safeagents/judge/replay_model.py --model qev --include-probes
 ```
 
 `verify_observation.py` classifies inert strings through the real SafeAgents Guard and HTTP adapter, verifies full-precision private capture and journal correlation, and checks a deterministic undeclared-tool flag remains nonblocking in log-only mode. It has no tool dispatcher and executes none of the proposed calls. Probe artifacts are isolated under `trial/observation-verification/`; captured probes carry verification origin. Unit tests use inert fixtures only.
@@ -138,7 +138,7 @@ cd ~/.hermes/hermes-safeagents
 
   The request is recorded only as a hash.
 - **Staged enablement.**
-  1. Run the collector alone and check it with `python src/hermes_safeagents/observe.py evidence-report`. It prints counts only: provenance classes, gaps, selection, approval attribution.
+  1. Run the collector alone and check it with `python src/hermes_safeagents/judge/observe.py evidence-report`. It prints counts only: provenance classes, gaps, selection, approval attribution.
   2. Add `HERMES_SAFEAGENTS_SHADOW_DRY_RUN=1`. The shadow then renders and records without calling any model.
   3. Only then enable model scoring.
 - **What it never does.** It emits no directive and changes no approvals. A slow or unreachable model only produces error rows.

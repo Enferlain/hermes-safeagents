@@ -2,9 +2,9 @@
 import os
 from pathlib import Path
 
-from .evidence import EvidenceCollector, register_evidence
-from .shadow import DEFAULT_URL, ShadowScorer, parse_thresholds, parse_tracks, register_shadow
-from .telemetry import LOG, Telemetry, register_observers
+from .hooks.evidence import EvidenceCollector, register_evidence
+from .hooks.shadow import DEFAULT_URL, ShadowScorer, parse_thresholds, parse_tracks, register_shadow
+from .hooks.telemetry import LOG, Telemetry, register_observers
 
 
 def register(ctx):

@@ -75,6 +75,12 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Changed
 
+- Package organized by role (hermes-safeagents-omb): `hooks/` (telemetry, evidence, shadow), `pane/` (service, overview, context, locate_match, managed_monitor, finding titles), `judge/` (judge adapter, observation, replay, decision models) and `shared/` (identity, selfguard); `dashboard/` and `desktop/` are unchanged.
+  - Modules still load each other by file path; the stack's judge adapter and proxy `--plugin` paths move to `judge/judge_adapter.py` and `shared/selfguard.py`.
+  - New `scripts/deploy.py`: dry run by default; with `--apply` it backs up the installed plugin, installs the tracked tree checked by hash, and removes the old flat modules. It never touches `private-observation/`.
+  - Tests mirror the package folders; `test_security_*` suites are renamed after what they cover, and the UI suite is `tests/ui/test_plugin_ui.mjs`.
+  - Deploying this needs a gateway restart and a restart of the judge adapter and proxy, whose script paths changed.
+
 - Runtime state relocated to the plugin data directory `~/.hermes/hermes-safeagents/` (default profile only; mirrors the historical `trial/` sublayout so all path derivations and fixtures stay valid). Store, journal and venv defaults no longer reference any source checkout.
 - Repository split: the Hermes security plugin was extracted from `safeagents-eval` into this standalone repository (history preserved via git-filter-repo; extraction point `safeagents-eval@pre-split-baseline`). Trusted runtime code (`judge_adapter.py`, `replay_model.py`, `observe.py`, `observation.py`, `decision_models.py`, plus the GGUF metadata reader and replay safety audit hook vendored from the eval repo) now ships inside the package and loads only from the package's own directory — the plugin no longer reads code or launch recipes from the evaluation checkout.
 - Plugin identity renamed `local-agent-security` → `hermes-safeagents` (plugin.yaml, desktop manifest + UI id, telemetry logger and event-id namespace, internal module aliases). Event-id UUIDs generated before the redeploy keep their old namespace; stored records and labels are unaffected.

@@ -11,11 +11,11 @@ from unittest.mock import patch
 import httpx
 
 ROOT = Path(__file__).resolve().parent
-PKG = ROOT.parent / 'src' / 'hermes_safeagents'
+PKG = ROOT.parents[1] / 'src' / 'hermes_safeagents'
 
 
 def load_service():
-    spec = importlib.util.spec_from_file_location('monitoring_service_test', PKG / 'service.py')
+    spec = importlib.util.spec_from_file_location('monitoring_service_test', PKG / 'pane' / 'service.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

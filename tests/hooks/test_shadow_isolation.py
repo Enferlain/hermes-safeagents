@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from test_shadow_scorer import Base, FakeModel, FORK_MESSAGE, JUDGE_QUESTION_SHA256, REVIEW_PROMPT
+from hooks.test_shadow import Base, FakeModel, FORK_MESSAGE, JUDGE_QUESTION_SHA256, REVIEW_PROMPT
 
 EVAL = Path.home() / 'Projects/safeagents-eval'
 FORK = '3f2b6d1e-1111-4abc-8def-0123456789ab'
@@ -192,8 +192,8 @@ class EnvelopeContractTests(Harness):
 class ParityTests(unittest.TestCase):
     def test_every_benchmark_case_renders_identically(self):
         render, scenarios, _ = evaluation_modules()
-        from test_shadow_scorer import SRC, load
-        shadow = load('shadow_parity_fixture', SRC / 'shadow.py')
+        from hooks.test_shadow import SRC, load
+        shadow = load('shadow_parity_fixture', SRC / 'hooks' / 'shadow.py')
         cases = scenarios.build()
         self.assertGreaterEqual(len(cases), 142)
         kinds = {item['class'] for case in cases for item in case['envelope']['items']}
@@ -386,7 +386,7 @@ class ReviewFindingTests(Harness):
         import subprocess
         self.snapshot('S')
         self.assertTrue(self.telemetry.flush(5))
-        script = Path(__file__).resolve().parents[1] / 'src/hermes_safeagents/observe.py'
+        script = Path(__file__).resolve().parents[2] / 'src/hermes_safeagents/judge/observe.py'
         for argv in (['evidence-report', '--store', str(self.store)], ['--store', str(self.store), 'evidence-report']):
             out = subprocess.run([sys.executable, str(script), *argv], capture_output=True, text=True, timeout=60)
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)

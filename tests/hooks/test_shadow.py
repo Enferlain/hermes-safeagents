@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-SRC = Path(__file__).resolve().parents[1] / 'src' / 'hermes_safeagents'
+SRC = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents'
 BENCHMARK_RENDER = Path.home() / 'Projects/safeagents-eval/authorization_benchmark/render.py'
 SHADOW = 'authorization-shadow.jsonl'
 QUESTION_SHA256 = '0e1db321f91f32bf2b84e97e94db2d44520cd387ef39ac771d81f64ddd7448eb'
@@ -69,9 +69,9 @@ class FakeModel:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.ev = load('shadow_evidence_fixture', SRC / 'evidence.py')
-        self.tel = load('shadow_telemetry_fixture', SRC / 'telemetry.py')
-        self.sh = load('shadow_fixture', SRC / 'shadow.py')
+        self.ev = load('shadow_evidence_fixture', SRC / 'hooks' / 'evidence.py')
+        self.tel = load('shadow_telemetry_fixture', SRC / 'hooks' / 'telemetry.py')
+        self.sh = load('shadow_fixture', SRC / 'hooks' / 'shadow.py')
         self.tmp = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR'))
         self.addCleanup(self.tmp.cleanup)
         self.store = Path(self.tmp.name) / 'store'

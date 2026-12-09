@@ -25,31 +25,35 @@ Evaluation and benchmark work lives separately in
 
 ## Layout
 
-`src/hermes_safeagents/` is the plugin. It deploys as a flat copy:
-backend → default-profile `~/.hermes/plugins/hermes-safeagents/`,
+`src/hermes_safeagents/` is the plugin, organized by role. `scripts/deploy.py`
+installs it: backend → default-profile `~/.hermes/plugins/hermes-safeagents/`,
 desktop UI → `%LOCALAPPDATA%/hermes/desktop-plugins/hermes-safeagents/`.
 
-| Role | Files |
-|---|---|
-| Hermes hooks (registered in `__init__.py`) | `telemetry.py` (metadata-only observers), `evidence.py` (opt-in evidence collector), `shadow.py` (opt-in shadow scorer) |
-| Pane backend | `dashboard/plugin_api.py` (router), `service.py` (read/review/stack control), `overview.py`, `context.py`, `locate_match.py`, `managed_monitor.py`, `finding_titles.json` |
-| Pane UI | `desktop/plugin.js` |
-| Judge and replay runtime | `judge_adapter.py`, `observe.py`, `observation.py`, `replay_model.py`, `replay_qev.py`, `replay_safety.py`, `decision_models.py`, `gguf_metadata.py` |
-| Shared | `identity.py` (identifier validation), `selfguard.py` (self-protection checks, loaded by the SafeAgents proxy) |
+| Folder | Role | Files |
+|---|---|---|
+| `./` | Hermes entry point | `__init__.py` (registers the hooks), `plugin.yaml` |
+| `hooks/` | Runs inside Hermes on every call | `telemetry.py` (metadata-only observers), `evidence.py` (opt-in evidence collector), `shadow.py` (opt-in shadow scorer) |
+| `pane/` | Pane backend | `service.py` (read/review/stack control), `overview.py`, `context.py`, `locate_match.py`, `managed_monitor.py`, `finding_titles.json` |
+| `judge/` | Judge adapter and offline replay (standalone scripts under `.venv-trial`) | `judge_adapter.py`, `observe.py`, `observation.py`, `replay_model.py`, `replay_qev.py`, `replay_safety.py`, `decision_models.py`, `gguf_metadata.py` |
+| `shared/` | Used across folders | `identity.py` (identifier validation), `selfguard.py` (self-protection checks, also loaded by the SafeAgents proxy) |
+| `dashboard/` | Hermes dashboard mount | `manifest.json`, `plugin_api.py` (router) |
+| `desktop/` | Pane UI | `plugin.js` |
 
-Trusted modules load each other by file path from their own directory, never
-from the state root, `sys.path` or an evaluation checkout.
+Trusted modules load each other by file path inside the installed plugin
+folder, never from the state root, `sys.path` or an evaluation checkout.
 
 Elsewhere:
 
-- `tests/` — offline regression suites; synthetic owner-only fixtures only.
+- `tests/` — offline regression suites, in folders mirroring the package (`ui/` for
+  `plugin.js`, `deploy/` for the installer); synthetic owner-only fixtures only.
 - `docs/` — procedures and design: [OBSERVATION.md](docs/OBSERVATION.md)
   (observation, replay, shadow scoring), [SECURITY_APP.md](docs/SECURITY_APP.md)
   (pane and deployment), [COLLECTOR_TRIAL.md](docs/COLLECTOR_TRIAL.md),
   [SECURITY_GATE.md](docs/SECURITY_GATE.md) (enforcement goal).
 - `openspec/` — capability specs and archived changes.
 - `scripts/check.py` — data-free check driver (temporary HOME, no real models);
-  `scripts/build_finding_titles.py` regenerates `finding_titles.json`.
+  `scripts/deploy.py` — installer (dry run unless `--apply`; backs up first);
+  `scripts/build_finding_titles.py` regenerates `pane/finding_titles.json`.
 
 ## Runtime state
 

@@ -84,7 +84,7 @@ def main(argv=None, *, store_factory=None):
         args = parser.parse_args(argv)
         if args.command == 'evidence-report':  # collector-only validation: counts, never recorded text
             import importlib.util
-            spec = importlib.util.spec_from_file_location('_observation_evidence', Path(__file__).with_name('evidence.py'))
+            spec = importlib.util.spec_from_file_location('_observation_evidence', Path(__file__).resolve().parents[1] / 'hooks' / 'evidence.py')
             evidence = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(evidence)
             print(json.dumps(evidence.evidence_report(args.evidence_store or args.store, args.agent_log), sort_keys=True, allow_nan=False))
