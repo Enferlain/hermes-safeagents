@@ -181,7 +181,7 @@ class SecurityService:
         logs = repo / 'trial/logs'
         return [
             {'id': 'model', 'label': 'Decision model', 'port': 18872,
-             'argv': ['/mnt/d/textgen/2026/llama-b12236-bin-win-cuda-13.5-x64/llama-server.exe',
+             'argv': [model_catalog().LLAMA_SERVER,
                       '-m', model_catalog().get_model('lite')['model_path'],
                       '--host', '127.0.0.1', '--port', '18872', '-c', '8192', '-np', '1',
                       '-ngl', 'all', '--device', 'CUDA0', '--split-mode', 'none', '-fa', 'on',

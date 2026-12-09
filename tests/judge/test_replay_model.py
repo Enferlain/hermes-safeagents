@@ -202,7 +202,7 @@ print('imports inert')
                                     '--include-probes'], store_factory=FixtureStore)
             self.assertEqual(code, 0)
             command = owned['command']
-            self.assertEqual(command[0], '/mnt/d/textgen/2026/llama-b12236-bin-win-cuda-13.5-x64/llama-server.exe')
+            self.assertEqual(command[0], '/mnt/d/LLM/engines/llama-b12236-bin-win-cuda-13.5-x64/llama-server.exe')
             self.assertEqual(command[command.index('-m') + 1], decision_model_path(filename))
             self.assertEqual(command[command.index('--host') + 1], '127.0.0.1')
             self.assertEqual(command[command.index('--port') + 1], '18874')

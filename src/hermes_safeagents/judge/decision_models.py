@@ -7,6 +7,11 @@ from pathlib import Path
 # Relocating the weights changes this default (or sets SAFEAGENTS_DECISION_DIR).
 DECISION_DIR = os.environ.get('SAFEAGENTS_DECISION_DIR', 'D:/AI-Models/llm/decision')
 
+# Single source of truth for the llama.cpp server that hosts the decision model and replay
+# comparators (fixed, not configurable from the environment: it is launched with owned args).
+LLAMA_SERVER_NATIVE = r'D:\LLM\engines\llama-b12236-bin-win-cuda-13.5-x64\llama-server.exe'
+LLAMA_SERVER = '/mnt/d/' + LLAMA_SERVER_NATIVE[3:].replace('\\', '/')
+
 
 def model_path(filename):
     """Windows-native path of a decision-model file."""

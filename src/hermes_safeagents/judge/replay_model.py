@@ -10,13 +10,13 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from decision_models import MODEL_SPECS, get_model
+from decision_models import LLAMA_SERVER, LLAMA_SERVER_NATIVE, MODEL_SPECS, get_model
 from observation import Store
 from observe import ENDPOINT, PrivateParser
 
 ROOT = Path(__file__).resolve().parent
-EXECUTABLE = '/mnt/d/textgen/2026/llama-b12236-bin-win-cuda-13.5-x64/llama-server.exe'
-NATIVE_BINARY = r'D:\textgen\2026\llama-b12236-bin-win-cuda-13.5-x64\llama-server.exe'
+EXECUTABLE = LLAMA_SERVER
+NATIVE_BINARY = LLAMA_SERVER_NATIVE
 
 
 def _wrapper_argv(pid):

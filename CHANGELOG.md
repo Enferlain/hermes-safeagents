@@ -89,6 +89,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Fixed
 
+- **Start monitoring** works again: the llama.cpp build moved from `D:\textgen\2026\` to `D:\LLM\engines\`, so the stack reported itself unlaunchable and replay could not start its comparator. The path now lives once in `judge/decision_models.py` (`LLAMA_SERVER`), used by both the stack recipe and replay.
+
 - Judge captures reach the pane again (hermes-safeagents-1b9). The judge adapter wrote to `private-observation/` beside its own script, i.e. inside the installed plugin folder, whenever `OBSERVATION_DIR` was unset, which included the pane's **Start**; the pane reads the state root's store, so captures since about 2026-11-21 never showed. The adapter now defaults to `~/.hermes/hermes-safeagents/trial/private-observation`, the stack recipe passes `OBSERVATION_DIR` explicitly, and `observe.py report` defaults to the journals beside its store instead of beside the script. Captures already in the plugin folder are not moved automatically.
 
 - Collector-trial readiness (OpenSpec `collector-trial-readiness`; hermes-safeagents-wc0):
