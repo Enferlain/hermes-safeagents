@@ -146,7 +146,7 @@ cd ~/.hermes/hermes-safeagents
 
 The agent runs as your OS user, so it can reach anything you can. A hand-started `hermes serve` even hands its dashboard login token to any local caller at `GET /`. So the plugin's own API and files are not a boundary. Tool calls that touch the plugin are detected instead, by one pattern table in `selfguard.py`. It covers:
 - the plugin's store, backups and code (`~/.hermes/hermes-safeagents`, `~/.hermes/plugins/hermes-safeagents`);
-- its settings (assigning or unsetting `HERMES_SAFEAGENTS_*`, the gateway drop-in);
+- its settings (assigning or unsetting `HERMES_SAFEAGENTS_*`, `~/.hermes/.env`);
 - its API (`/api/plugins/hermes-safeagents`, the token page, the `X-Hermes-Session-Token` header).
 
 The SafeAgents proxy loads it as `--plugin …/selfguard.py:checks`, producing HIGH findings: FLAG while log-only. The evidence collector records the matches as `self_protection` on dispatch rows, and `evidence-report` counts them. The collector scans every argument string and key, up to 256 KiB of text per call, and records `self_protection_truncated` when that budget runs out. The proxy scans the whole call. Both are heuristic: quote splitting, globs or encodings can evade them, so treat a match as a signal, not a guarantee. Expect some noise when Hermes works on the plugin's own repository.

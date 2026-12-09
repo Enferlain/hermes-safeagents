@@ -18,6 +18,7 @@ Only then would a shadow dry run be proposed.
 
 - Installed plugin: `~/.hermes/plugins/hermes-safeagents/`, identical to hermes-safeagents commit `6ad978a`. It has no `evidence.py` or `shadow.py`.
 - Gateway: systemd user unit `hermes-wsl-gateway.service` (`hermes gateway run --replace --external-supervisor`). `HERMES_SAFEAGENTS_*` is not in its environment.
+  - Since then the gateway runs as the home-manager unit `hermes-agent.service` (`hermes gateway`), and the flag lives in `~/.hermes/.env`, which Hermes loads at startup. The commands below use that setup.
 - The trial installs six files from the `evidence-collector` branch head: `__init__.py`, `evidence.py`, `shadow.py`, `telemetry.py`, `service.py`, `observe.py`.
   - `telemetry.py` and `service.py` carry the earlier observation hardening: `pre_tool_call` no longer does synchronous storage I/O, and the Tier-1 correlation is causal.
   - `shadow.py` is installed because `__init__.py` imports it. It registers nothing unless `HERMES_SAFEAGENTS_SHADOW=1`.
@@ -38,15 +39,13 @@ git -C "$REPO" rev-parse --short HEAD   # record the installed commit
 #      Read the dry-run plan first; --apply prints the backup directory.
 ( cd "$REPO" && python scripts/deploy.py ) && ( cd "$REPO" && python scripts/deploy.py --apply )
 
-# 3. Enable the collector only, in the gateway environment.
-mkdir -p ~/.config/systemd/user/hermes-wsl-gateway.service.d
-printf '[Service]\nEnvironment=HERMES_SAFEAGENTS_EVIDENCE=1\n' \
-  > ~/.config/systemd/user/hermes-wsl-gateway.service.d/safeagents-evidence.conf
-systemctl --user daemon-reload
-systemctl --user show hermes-wsl-gateway -p Environment | tr ' ' '\n' | grep SAFEAGENTS   # exactly EVIDENCE=1
+# 3. Enable the collector only: one line in Hermes's .env (loaded at gateway startup).
+grep -q '^HERMES_SAFEAGENTS_EVIDENCE=' ~/.hermes/.env || echo 'HERMES_SAFEAGENTS_EVIDENCE=1' >> ~/.hermes/.env
+grep -oE '^HERMES_SAFEAGENTS_[A-Z_]+=[01]' ~/.hermes/.env   # exactly EVIDENCE=1, no SHADOW
 
 # 4. Restart the gateway (live service restart; part of the approval).
-systemctl --user restart hermes-wsl-gateway
+systemctl --user restart hermes-agent
+grep 'Mounted plugin API routes: /api/plugins/hermes-safeagents' ~/.hermes/logs/agent.log | tail -1   # fresh timestamp
 ```
 
 Sessions started in a plain terminal `hermes` process do not inherit the unit's environment. They are not observed unless the variable is also exported there. The trial covers gateway traffic.
@@ -68,7 +67,7 @@ The report prints counts only, never recorded text. From the agent logs it reads
 Run the report and the journal check:
 
 ```bash
-journalctl --user -u hermes-wsl-gateway --since today | grep -cE "pre_tool_call plugin callback timed out|Hook 'pre_tool_call' callback .* timed out|Evidence observation unavailable|Security observation (write failed|queue full|unavailable)"
+cat ~/.hermes/logs/agent.log ~/.hermes/logs/gateway.log | grep "^$(date +%F)" | grep -cE "pre_tool_call plugin callback timed out|Hook 'pre_tool_call' callback .* timed out|Evidence observation unavailable|Security observation (write failed|queue full|unavailable)"
 ```
 
 | Check | Source | Pass | Stop and roll back |
@@ -115,12 +114,11 @@ EOF
 Each step can be taken alone. Steps 1–2 fully disable the collector.
 
 ```bash
-# 1. Disable: remove the environment drop-in.
-rm ~/.config/systemd/user/hermes-wsl-gateway.service.d/safeagents-evidence.conf
-systemctl --user daemon-reload
+# 1. Disable: remove the flag from Hermes's .env.
+sed -i '/^HERMES_SAFEAGENTS_EVIDENCE=/d' ~/.hermes/.env
 
 # 2. Restart the gateway (approval as for deploy). The collector is no longer registered.
-systemctl --user restart hermes-wsl-gateway
+systemctl --user restart hermes-agent
 
 # 3. Optional: restore the previous code from the backup that deploy.py printed.
 PLUGIN=~/.hermes/plugins/hermes-safeagents; BACKUP=<the backup directory from deploy step 1-2>
@@ -134,7 +132,7 @@ for d in hooks pane judge shared; do [ -e "$BACKUP/$d" ] || rm -rf "$PLUGIN/$d";
 rm -f ~/.hermes/hermes-safeagents/trial/private-observation/authorization-evidence.jsonl*
 ```
 
-To verify rollback, check that the unit environment has no `HERMES_SAFEAGENTS_*`, and that after a new conversation `authorization-evidence.jsonl` (if kept) gains no rows. Note its size and line count before and after.
+To verify rollback, check that `~/.hermes/.env` has no `HERMES_SAFEAGENTS_*` line, and that after a new conversation `authorization-evidence.jsonl` (if kept) gains no rows. Note its size and line count before and after.
 
 ## After the trial
 
