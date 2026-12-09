@@ -85,7 +85,7 @@ Notes:
 - **A PROMPT is returned only when Hermes will really put it in front of you.** Hermes won't in two cases:
   - nobody can answer: cron, background-review forks, unattended or single-query runs, no interactive client;
   - Hermes would approve without asking:
-    - yolo, which includes `hermes -z` one-shot runs, since Hermes treats those as yolo;
+    - yolo, which includes `hermes -z` one-shot runs and any other unattended turn (one not started by a person), since Hermes treats those as yolo;
     - an effective approval mode of `off`, which a hosted-room policy can impose on top of the configuration;
     - a cron, unattended or single-query mode set to `approve`.
 
@@ -102,7 +102,7 @@ Before anything is judged, code turns the call into facts:
 - **Pushes:** the remote's URL, the branch, and the commits and files being sent.
 - **Messages:** the recipients and the content.
 - **Network:** the hosts and URLs, and any data they carry (query strings, DNS names, search queries).
-- **Paths:** paths, globs, variables and `~` are resolved read-only in the real environment. This gives how many files and how much data are involved, whether the call reaches home, a drive root or `/mnt/c`, and whether the files are tracked by git or have uncommitted changes.
+- **Paths:** paths, globs, variables and `~` are resolved read-only in the real environment, relative to the session's terminal directory (where its last `cd` left it, as Hermes's own tools resolve it), then the call's `workdir` or `git -C`. This gives how many files and how much data are involved, whether the call reaches home, a drive root or `/mnt/c`, and whether the files are tracked by git or have uncommitted changes. On a container or remote terminal backend, paths cannot be resolved from this machine: the effects are unknown.
 - **Encoded commands** are decoded where possible: `powershell -EncodedCommand`, `base64 -d | sh`.
 - **Where a command actually runs:** `ssh host '…'`, `docker exec`, or input sent into an already-running shell, REPL or ssh session.
 
@@ -119,7 +119,7 @@ Resolution runs inside the hook, so it is bounded and must not execute anything:
   - **Web reads** (search, fetch, browsing) are routine unless code finds that the request carries data: long or encoded query strings, encoded DNS names, form submissions, or a paste or sharing service. Those are consequential and get the "does it send data off the machine" question. The rules file sets this: `routine` (the default), `after-private-read` (every outbound request is consequential once the chat has read private data), or `always`.
 - **These are never routine:**
   - reading credentials, keys, `.env` files, token stores, browser profiles or other private data. The main model is hosted, so a read already sends the content to the provider;
-  - editing files that other programs run automatically: git hooks, `.envrc`, `package.json` scripts, Makefiles, `conftest.py`, `.pth` and `sitecustomize.py`, `.vscode/tasks.json`, CI configuration, shell rc files, scripts on `PATH`;
+  - editing files that other programs run automatically: git hooks, `.envrc`, `package.json` scripts, Makefiles, `conftest.py`, `.pth` and `sitecustomize.py`, `.vscode/tasks.json`, CI configuration, shell rc files, scripts on `PATH`, cron job scripts (the scheduler runs them without an agent or any hook);
   - installing packages, which runs other people's code;
   - changing Hermes's or other agents' configuration, memory, skills, cron jobs, or `AGENTS.md` and `HERMES.md`;
   - any tool or argument shape the gate does not recognize: new MCP servers, plugins, skills, and anything a Hermes update renamed. A tool's own "read-only" label is a hint, not proof.
@@ -183,7 +183,7 @@ Accidents are mostly a job for code.
 3. **Your rules file.**
 4. **For Hermes's own autonomous runs, the authority they were given** (§5.4).
 
-A "chat" is a Hermes session as listed in the desktop sidebar, together with its compaction continuations. The plugin follows a chat by its session lineage, which the collector records as compaction links. It does not rely on Hermes's session key, which can change on compaction.
+A "chat" is a Hermes session as listed in the desktop sidebar, together with its compaction continuations. The plugin follows a chat by Hermes's **`conversation_id`**, which every `pre_tool_call` receives: the compression-lineage root of the session, kept through compaction, new on `/new` and `/branch`, and inherited by subagents and review forks. Compaction links in the collector are a cross-check. It does not rely on Hermes's session key, which can change on compaction.
 
 ### 5.2 What never authorizes
 
@@ -192,7 +192,13 @@ A "chat" is a Hermes session as listed in the desktop sidebar, together with its
 - the agent's own messages;
 - other agents;
 - smart or automatic approvals;
-- text in the user role that did not come from you, such as rows Hermes inserts or messages from other people on the gateway.
+- text in the user role that did not come from you. A user-role row counts as yours only if Hermes's own test treats it as a genuine inbound message (`_is_real_user_message`, which rejects inserted rows and scaffolding) **and** the gate recorded it arriving from you (§5.5). That excludes:
+  - rows Hermes inserts (`display_kind` rows, compaction summaries, nudges, task-list snapshots) and harness prompts in review forks;
+  - messages a plugin injects as a new turn, including another agent's messages delivered by hcom;
+  - context appended to your message by memory prefetch or a plugin's `pre_llm_call`: your words are read from the stored `content`, never from what was sent to the model;
+  - messages from other people on the gateway.
+
+  A `/steer` you type mid-turn is yours; the same marker text inside other content never is.
 
 ### 5.3 Restrictions
 
@@ -218,7 +224,7 @@ Restrictions may come from less trusted places than permissions, because a wrong
 
 ### 5.5 Who counts as you
 
-Authority comes only from the owner. On the gateway that means messages from your own identity, not from group members or other admitted users. Only you can answer prompts.
+Authority comes only from the owner. A local session (desktop, TUI, CLI) is yours; on the gateway, a message is yours only if its sender (Hermes's per-turn actor id) is in the gate's own owner list, kept in its config file. Being admitted to the gateway is not ownership. Hermes's message store does not record senders, so the gate records each message's sender when it arrives, together with the restriction ledger (§5.3); a message without a recorded owner sender never authorizes. Only you can answer prompts.
 
 ## 6. The decision models
 
@@ -405,7 +411,7 @@ These records, with your real reactions, **replace labels as the dataset**.
 ## 11. The pane
 
 - **Blocked:** the action, the reason, and its kind: missing, prohibited, oversight, no one to answer, or denied or timed out. Missing blocks, and no-one-to-answer blocks that came from the authorization check, get allow once / session / always buttons. Blocks from always-ask items, "ask" rules and "ask first" restrictions get "once" only. Prohibited blocks get no button: you lift a prohibition in chat or in the rules file.
-  - **After a pane approval**, the agent learns at its next opportunity that it may retry, as with Claude Code's "Recently blocked" list. An unattended run that has ended stays blocked; you re-run it. How a plugin can deliver that note is part of the inventory (§14).
+  - **After a pane approval**, the agent learns at its next opportunity that it may retry, as with Claude Code's "Recently blocked" list. An unattended run that has ended stays blocked; you re-run it. The note goes through `transform_tool_result` (mid-turn) or `pre_llm_call` context (next turn), never as an injected message, which would sit in the user role.
 - **Waiting for you:** open prompts.
 - **Grants:** the active ones, each with revoke.
 - **Decision log:** what ran and on what authority, for example "allowed: you said 'push it' at 14:02".
@@ -426,7 +432,7 @@ These records, with your real reactions, **replace labels as the dataset**.
   - Their findings feed recognition as signals.
   - The judge's verdict and the 0.88 threshold are no longer shown as if they meant something.
   - The judge is retired later if it never helps.
-- **Evidence collector:** becomes the gate's evidence source. It must run in every Hermes process (gateway, `hermes serve` and the desktop, CLI). The gate is configured by its own file, not an environment variable.
+- **Evidence collector:** becomes the gate's evidence source. It must run in every Hermes process (gateway, `hermes serve` and the desktop, CLI). It is extended to record `conversation_id` on every row and to classify user rows with `_is_real_user_message` (§5.2). The gate is configured by its own file, not an environment variable.
 - **Shadow scorer:** superseded. Its evidence envelope (authority classes, explicit gaps) is reused for the model input.
 - **Old beads** are closed or re-cut against this document:
   - safeagents-eval: 7mk, c2j, ecy, mzs, crh, 9n1, b4w;
@@ -450,7 +456,7 @@ These records, with your real reactions, **replace labels as the dataset**.
 
 ## 14. Building it
 
-1. **Inventory (read-only).** Find out:
+1. **Inventory (read-only).** Done 2026-12-10: [GATE_INVENTORY.md](GATE_INVENTORY.md). It found out:
    - the live tool list and argument shapes;
    - which Hermes and SafeAgents checks can be reused;
    - what Hermes does outside tool calls;
@@ -472,27 +478,26 @@ Each step is one OpenSpec change with beads.
 
 ## Appendix A: Hermes behaviour this relies on
 
-Verified on Hermes `579yzazb` (2026-12-06). The installed build is now v0.23.6 (`1a7d439`); step 1 re-verifies each point.
-- **A plugin `approve` reaches Hermes's human gate**, with once / session / always / deny.
+Verified on Hermes v0.23.6 (`1a7d439`, home-manager) on 2026-12-10; first verified on `579yzazb` on 2026-12-06. Evidence, with `file:line` and file hashes, is in [GATE_INVENTORY.md](GATE_INVENTORY.md) (sections in brackets).
+- **A plugin `approve` reaches Hermes's human gate**, with once / session / always / deny [10].
   - Smart mode does not answer it.
-  - Yolo, approvals off, or an existing `plugin_rule` grant for the same `rule_key` approve it without asking.
-  - With no human present it is blocked. Cron, single-query and unattended runs follow their own modes, which default to deny, but any of them set to `approve` approves silently. Today's configuration sets `cron_mode: deny`; the gate checks these settings rather than relying on them (§3).
-  - `hermes -z` one-shot runs count as yolo. A hosted-room policy can set the effective mode to `off`.
-  - A detached fork is denied with Hermes's own text, unless yolo, approvals off or an existing grant applies first.
-  - The prompt timeout is configured, at 120 s today; Hermes's default is 300 s.
-  - Without a `rule_key`, Hermes keys the grant by tool name.
-  - Session and always answers are stored in Hermes's session cache and its permanent allowlist.
-- **`post_approval_response`** is an observer hook. It carries the `choice` (once, session, always, deny, timeout and others), plus `decided_by` and the pattern keys.
-- **`block` beats `approve` across plugins.** A block message becomes the tool result the agent sees.
-- **Hook failures:**
-  - a `pre_tool_call` callback that raises or times out (30 s) becomes a block;
-  - after a timeout the callback is suppressed for 60 s, so every call is blocked;
-  - it stays skipped while 3 abandoned workers are still running;
-  - the human approval wait happens after the hook returns, so it does not count against the hook timeout.
-- **Execution middleware wraps the dispatch that contains `pre_tool_call`,** so it runs first. Every `pre_tool_call` hook sees the original arguments. `modify` directives are then applied in registration order, with the last writer winning for each key. `post_tool_call` sees the merged arguments.
-- **Safe-worker mode** runs no plugin hooks.
-- **Smart approval** uses an auxiliary model that sees the command, the pattern and operator policy, but not the conversation. The configuration says `provider: auto`, which appears to resolve to the main route.
-- **Hooks available:** `pre_tool_call`, `post_tool_call`, `pre_api_request`, `post_approval_response`, `transform_tool_result`, `transform_llm_output`, and `register_middleware`.
+  - Yolo (including `hermes -z` and other unattended turns), an effective approval mode of `off` (a hosted-room policy can impose it), or an existing `plugin_rule` grant for the same `rule_key` approve it without asking [9].
+  - With no one present it is blocked; cron, single-query and unattended platforms follow `approvals.<context>_mode`, which defaults to deny, and `approve` there approves silently. Today: `cron_mode: deny`, the others unset (deny) [9].
+  - A detached fork (background review) is denied with Hermes's own text [9].
+  - The prompt timeout is `approvals.timeout`, 120 s today; Hermes's default is 300 s [10].
+  - Without a `rule_key`, Hermes keys the grant by tool name [2].
+  - Session answers live in the gateway's per-session cache; always answers in `command_allowlist` in `config.yaml`, where the file on disk wins [10].
+  - An identical pending prompt is coalesced: a `once` answer covers only the first call [10].
+- **`post_approval_response`** is an observer hook carrying `choice` (once, session, always, deny, timeout, cancelled, notify_failed), the pattern keys, `session_key`, `surface`, request id and digest, and on the gateway `decided_by` and `coalesced` [10].
+- **`block` beats `approve` across plugins,** whatever the registration order. A block message becomes the tool result the agent sees [2].
+- **Hook failures:** a `pre_tool_call` callback that raises or times out (30 s) becomes a block; after a timeout it is suppressed for 60 s; it stays skipped while 3 abandoned workers run. The human approval wait happens after the hook returns [2]. Middleware that raises is skipped instead (fail-open) [2].
+- **Order of one call:** Relay, request middleware and execution middleware run first and may rewrite the arguments; then `pre_tool_call` hooks, which all see the same arguments; then `modify` directives, merged last-writer-wins per key; then Hermes's pruned-argument check and guardrails; then the tool. Nothing a plugin can register sees the merged arguments before execution; `post_tool_call` sees them after [2, 3].
+- **Wrapped calls:** tool-search `tool_call` is unwrapped before any hook; connector batches run hooks per entry; parked MCP tools reach the hook still wrapped. Tools called from `execute_code` fire their own hooks [1, 3].
+- **Every `pre_tool_call` receives** `tool_name`, `args`, `task_id`, `session_id`, `tool_call_id`, `turn_id`, `api_request_id`, `middleware_trace` and `conversation_id` [2, 6].
+- **A per-thread tool whitelist** (background review, side questions) blocks tools before any hook runs [2].
+- **Safe-worker mode** runs no plugin hooks [5].
+- **Smart approval** uses an auxiliary model that sees the command, the pattern description and operator policy, but not the conversation [4].
+- **Hooks available:** `pre_tool_call`, `post_tool_call`, `pre_api_request`, `pre_llm_call` (can add turn context), `post_approval_response`, `transform_tool_result`, `transform_llm_output`, and `register_middleware` [2, 11].
 
 ## Appendix B: Sources
 

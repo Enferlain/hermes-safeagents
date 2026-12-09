@@ -33,6 +33,7 @@
 !/docs/SECURITY_APP.md
 !/docs/COLLECTOR_TRIAL.md
 !/docs/SECURITY_GATE.md
+!/docs/GATE_INVENTORY.md
 
 /scripts/*
 !/scripts/check.py
