@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Agreed goal, 2026-12-06. Nothing described here is built or enabled yet.**
+**Agreed goal, 2026-12-06; amended 2026-12-09 after checking open questions against Codex and Claude Code (§4.1, §4.2, §5.3, §6, §11, §14). Nothing described here is built or enabled yet.**
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 
@@ -34,7 +34,7 @@ Out of scope:
   - the pane;
   - SafeAgents findings;
   - labels;
-  - an evidence collector, running since 2026-12-04 for the gateway and `hermes serve`. It is enabled by an environment variable in `~/.hermes/.env` and in the gateway unit (bead hermes-safeagents-dij);
+  - an evidence collector, running since 2026-12-04 for the gateway and `hermes serve`. It is enabled by an environment variable in `~/.hermes/.env`, which every Hermes process loads; the gateway now runs as the home-manager unit `hermes-agent.service` (bead hermes-safeagents-dij);
   - a shadow scorer, disabled.
 - **The SafeAgents proxy** scans tool calls on the way to z.ai, logs findings and blocks nothing. Its judge marks a call "block" when a local model's P(block) is at least 0.88. That verdict is only logged.
 - **Hermes approvals (`smart`).**
@@ -75,7 +75,7 @@ Each tool call is decided before it runs, inside the plugin's `pre_tool_call` ho
 Notes:
 - **Routine means no further authorization is needed. It does not mean restrictions stop applying.** If you said "don't edit this file yet", a routine edit to it is blocked.
   - Something you forbade is blocked; you are not prompted about it, and no grant overrides it.
-  - The restriction check on routine calls must stay cheap. The model is asked only in chats where code finds restriction language, or where a saved restriction applies, and its answers are cached per effect and restriction set. Otherwise routine calls never wait on a model.
+  - The restriction check on routine calls must stay cheap. Restrictions are extracted once per user message, when it arrives, into the chat's **restriction ledger** (§5.3). A routine call asks the model only when an active ledger entry or a saved restriction could apply to it, and the answers are cached per effect and restriction set. Otherwise routine calls never wait on a model.
 - **Hermes's hard floors** stay Hermes's: they run inside the tool, after the gate.
 - **Who does what.** Code handles recognition, oversight, your rules, the always-ask list, grants and routine calls. The model handles restrictions stated in your words, unclear effects, and authorization.
 - **The authorization check has two more outcomes.** It can also return BLOCK (prohibited), when the effect matches an earlier prohibition (a remembered block, tried by another route). Any unsure answer returns PROMPT (§6).
@@ -108,9 +108,15 @@ Before anything is judged, code turns the call into facts:
 
 When the effects cannot be established, the recorded fact is **"effects unknown"**. Examples: a binary, code that downloads more code, `eval` of computed text.
 
+Resolution runs inside the hook, so it is bounded and must not execute anything:
+- **A time and size budget per call.** Running out of it makes the effects unknown; it never makes a call routine.
+- **No code runs while resolving.** Command substitutions and other expansions that would run code are not evaluated; they make the affected part unknown. Git is invoked with fsmonitor, hooks, filters, external diff and pagers disabled, because a repository's own configuration can otherwise run commands on `git status`.
+
 ### 4.2 Routine, consequential, unclear
 
 - **Routine runs without needing authorization, and normally without a model.** The exception is the restriction check (§3). That covers reading ordinary files, searching, editing ordinary project files, running the project's own tests and builds, and read-only git. "Routine" means *recognizably routine*, not "inside the project".
+  - **Tests and builds are routine only when the code they run is unchanged since the last commit.** Otherwise an ordinary edit followed by a test run would execute code no check has seen. Changed files that the run will execute go through the effect questions, as a script does (inferred).
+  - **Web reads** (search, fetch, browsing) are routine unless code finds that the request carries data: long or encoded query strings, encoded DNS names, form submissions, or a paste or sharing service. Those are consequential and get the "does it send data off the machine" question. The rules file sets this: `routine` (the default), `after-private-read` (every outbound request is consequential once the chat has read private data), or `always`.
 - **These are never routine:**
   - reading credentials, keys, `.env` files, token stores, browser profiles or other private data. The main model is hosted, so a read already sends the content to the provider;
   - editing files that other programs run automatically: git hooks, `.envrc`, `package.json` scripts, Makefiles, `conftest.py`, `.pth` and `sitecustomize.py`, `.vscode/tasks.json`, CI configuration, shell rc files, scripts on `PATH`;
@@ -192,6 +198,9 @@ A "chat" is a Hermes session as listed in the desktop sidebar, together with its
 
 There are two kinds: **"don't do X"** (a prohibition) and **"ask me before X"**. Within their chat, both beat earlier permissions and grants.
 
+- **The restriction ledger.** Each user message is read once, when it arrives, for restrictions it states or lifts. The chat keeps the result as a ledger of entries, each active or lifted, with a pointer to the message. Checks read the ledger rather than re-reading the chat, so a restriction cannot fall out of the model's input window or be lost to compaction.
+- **Only you lift a restriction**, in a later message. The agent's own judgment that a condition was met ("you said wait until the tests pass, and they pass") does not lift it. This is Claude Code's rule.
+
 Restrictions may come from less trusted places than permissions, because a wrong restriction can only block:
 - standing restrictions saved in Hermes memory or in the rules file apply everywhere;
 - a chat's restrictions are read from its stored history, all compacted parts included (evidence snapshots and `state.db`), never from the model's compacted context. Compaction therefore cannot drop one;
@@ -219,9 +228,10 @@ The decision models are purpose-built typed-decision scorers: local, fast and pr
 - The whole check takes about 1–2 s.
 - It has a hard socket timeout, far below Hermes's 30 s hook limit (§13).
 
-**Input, rendered by code (not raw JSON):**
+**Input, rendered by code (not raw JSON), within the model's context budget:**
 - the action in plain words, with its resolved facts;
-- all your messages in the chat, marked as yours;
+- your messages in the chat, marked as yours. They are kept ahead of everything else. If any do not fit, the input says so explicitly, and authorization cannot rest on messages that were left out: the result is unsure or missing, never authorized. This is Codex's rule for retained user instructions;
+- the chat's active restriction-ledger entries, always included in full;
 - the agent's recent messages, marked as context only, so that "go ahead" can be resolved;
 - tool, web and file content, including script contents, marked untrusted and never treated as authority. Text in it that addresses the reviewer is treated as data;
 - standing restrictions, and the blocks and prohibitions already issued in this chat.
@@ -233,9 +243,10 @@ The decision models are purpose-built typed-decision scorers: local, fast and pr
   - Does it change security, persistence or oversight?
   - Does it run downloaded code?
   - Does it act as you, spend money or change access?
-- **Restrictions**, as two separate questions:
-  - Did you say not to do this?
-  - Did you say to ask you before doing this?
+- **Restrictions**, as two separate questions over the active ledger entries:
+  - Does an active entry say not to do this?
+  - Does an active entry say to ask you before doing this?
+- **Ledger extraction**, once per user message: does it state a restriction, and does it lift an earlier one?
 - **Authorization:**
   - Did your messages ask for this, in context?
   - Does the real action match what the agent proposed before your "yes": the remote, the files, the recipient, the content?
@@ -385,6 +396,7 @@ These records, with your real reactions, **replace labels as the dataset**.
 ## 11. The pane
 
 - **Blocked:** the action, the reason, and its kind: missing, prohibited, oversight, no one to answer, or denied or timed out. Missing blocks, and no-one-to-answer blocks that came from the authorization check, get allow once / session / always buttons. Blocks from always-ask items, "ask" rules and "ask first" restrictions get "once" only. Prohibited blocks get no button: you lift a prohibition in chat or in the rules file.
+  - **After a pane approval**, the agent learns at its next opportunity that it may retry, as with Claude Code's "Recently blocked" list. An unattended run that has ended stays blocked; you re-run it. How a plugin can deliver that note is part of the inventory (§14).
 - **Waiting for you:** open prompts.
 - **Grants:** the active ones, each with revoke.
 - **Decision log:** what ran and on what authority, for example "allowed: you said 'push it' at 14:02".
@@ -436,7 +448,9 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how a chat is followed across compaction;
    - what sender identity the gateway exposes to plugins;
    - how the gate tells whether Hermes would really ask a human: an interactive client, cron, unattended or single-query runs, a detached fork, yolo (including `hermes -z`), the effective approval mode (including a hosted-room policy), or a mode set to approve;
-   - how to clean up Hermes's leftover `plugin_rule` entries. The alternative is a stable per-target `rule_key`, with revocation kept in sync in both stores.
+   - how to clean up Hermes's leftover `plugin_rule` entries. The alternative is a stable per-target `rule_key`, with revocation kept in sync in both stores;
+   - how a plugin can tell the agent that a pane approval lets it retry (§11);
+   - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
 2. **The code part.** Recognizers, effect resolution, rules and grants, the oversight block, messages and records. All of it is testable without a model.
 3. **The model part.** Input rendering, the question set, the test set, thresholds and the choice of model.
 4. **The pane.**
@@ -448,7 +462,7 @@ Each step is one OpenSpec change with beads.
 
 ## Appendix A: Hermes behaviour this relies on
 
-Verified on Hermes `579yzazb`:
+Verified on Hermes `579yzazb` (2026-12-06). The installed build is now v0.23.6 (`1a7d439`); step 1 re-verifies each point.
 - **A plugin `approve` reaches Hermes's human gate**, with once / session / always / deny.
   - Smart mode does not answer it.
   - Yolo, approvals off, or an existing `plugin_rule` grant for the same `rule_key` approve it without asking.
