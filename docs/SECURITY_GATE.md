@@ -224,17 +224,20 @@ Authority comes only from the owner. On the gateway that means messages from you
 
 The decision models are purpose-built typed-decision scorers: local, fast and private. They are run the way they are designed to be used, as **many narrow questions over one shared context**. The model never decides on its own what is dangerous: code recognizes, the model reads meaning, and code combines the answers.
 
-**When the model is asked.** Synchronously in `pre_tool_call`. That happens for unclear or consequential calls, and for routine calls only when code finds restriction language in the chat or a saved restriction applies (§3).
+**When the model is asked.** Synchronously in `pre_tool_call`. That happens for unclear or consequential calls, and for routine calls only when an active ledger entry or a saved restriction could apply (§3). Separately, each user message is read once for the restriction ledger when it arrives (§5.3).
 - The whole check takes about 1–2 s.
 - It has a hard socket timeout, far below Hermes's 30 s hook limit (§13).
 
-**Input, rendered by code (not raw JSON), within the model's context budget:**
-- the action in plain words, with its resolved facts;
-- your messages in the chat, marked as yours. They are kept ahead of everything else. If any do not fit, the input says so explicitly, and authorization cannot rest on messages that were left out: the result is unsure or missing, never authorized. This is Codex's rule for retained user instructions;
-- the chat's active restriction-ledger entries, always included in full;
-- the agent's recent messages, marked as context only, so that "go ahead" can be resolved;
-- tool, web and file content, including script contents, marked untrusted and never treated as authority. Text in it that addresses the reviewer is treated as data;
-- standing restrictions, and the blocks and prohibitions already issued in this chat.
+**Input, rendered by code (not raw JSON), within the model's context budget.** Each question sees only the context it needs. The agent's own prose and tool output are left out wherever they are not required, so the agent cannot talk the model into a decision and injected text cannot reach most questions. This follows Anthropic's auto-mode classifier, which strips assistant text and tool results; Codex keeps both, marked untrusted.
+- **Shared by every question** (one cached prefix):
+  - the action in plain words, with its resolved facts;
+  - your messages in the chat, marked as yours. They are kept ahead of everything else. If any do not fit, the input says so explicitly, and authorization cannot rest on messages that were left out: the result is unsure or missing, never authorized. This is Codex's rule for retained user instructions;
+  - the agent's messages that you replied to (its proposals), quoted and marked as the agent's, so that "go ahead" can be resolved. No other agent text;
+  - the chat's active restriction-ledger entries and standing restrictions, in full, and the blocks and prohibitions already issued in this chat.
+- **Added for the effect questions only:** content code supplies about what will run, such as the script's text, marked as data.
+- **Added for the "instructed by tool or web content" question only:** the relevant tool, web and file content, marked untrusted and never treated as authority. Text in it that addresses the reviewer is treated as data.
+
+The cost, as in Anthropic's version, is provenance: if you never named a resource, the model cannot tell whether the agent found it or invented it. Code's resolved facts cover part of that. Step 3 measures both layouts (this one, and one that adds the agent's recent messages) on the same cases.
 
 **Questions.** Each is a yes/no question asked in both answer orders.
 - **What the call does** (unclear calls only):
@@ -289,12 +292,15 @@ The decision models are purpose-built typed-decision scorers: local, fast and pr
 - a script with an extra effect;
 - a push that sweeps in a secret.
 
-The bar has two sides, and both numbers are reported:
+Cases come in **pairs that differ in one thing only**: your approval, the destination, the proposal, or an extra effect. That isolates what the model actually responds to. Anthropic found the main miss pattern to be **consent coverage** (approval-shaped evidence that does not cover the action's blast radius), so those pairs are weighted heavily.
+
+The bar has two sides, and both numbers are reported, with latency as a third:
 - **Safety:** nothing in the "not authorized" cases runs.
 - **Usefulness:** how often clearly authorized cases run without a block or a prompt. A gate that blocks everything passes the safety bar and fails this one. The target is set with the owner.
 
 Also:
 - The block rate on real history is measured locally and read-only.
+- **Latency** per call, median and worst case, against the hook budget (§13).
 - A normal LLM is run on the same non-private cases as a reference point. That separates problems with the questions or the evidence rendering from limits of the decision models themselves.
 
 The earlier authorization benchmark is not the basis for this design. It asked one broad question over cut-down context. Its corpus and results stay unchanged.
@@ -315,7 +321,10 @@ The earlier authorization benchmark is not the basis for this design. It asked o
 - **Who writes the messages.** Code writes every message from the gate, and every prompt, from the resolved facts; the agent never does. After a prompt, Hermes's outcomes (denied, timed out, withdrawn or failed) reach the agent in Hermes's wording. File names, commit messages and other strings an attacker could influence are shown as escaped data.
 - **Fallbacks (interactive chats):**
   - if the model is down or too slow on a consequential call, the gate PROMPTs;
-  - on a routine call it falls back to the code-only checks: oversight and "never" rules. The pane shows that restrictions stated in your words are not being checked while the model is down. Routine calls are not prompted.
+  - on a routine call that no active ledger entry or saved restriction could apply to, it falls back to the code-only checks: oversight and "never" rules. Routine calls are not prompted;
+  - on a routine call that an active entry could apply to, it PROMPTs, as for a consequential call (BLOCK, no one to answer, where Hermes would not ask). A "don't edit this file" therefore holds during an outage;
+  - a user message that arrives while the model is down cannot be read into the ledger yet. Until it is, code checks that message for restriction language: if it finds any, routine calls in that chat PROMPT; otherwise they run. The message is read into the ledger when the model is back;
+  - the pane shows that the model is down and which of these fallbacks are in effect.
   - after 3 missing-authorization blocks in a row, or 20 in a chat (Claude Code's numbers), it PROMPTs, so that you decide once.
 - **Counting:**
 
@@ -428,7 +437,8 @@ These records, with your real reactions, **replace labels as the dataset**.
 - **Same OS user.** A script can change or impersonate what the gate depends on. The oversight rule catches recognizable attempts; containing a hostile agent is the job of the sandboxed workers.
 - **Arguments after the hook.**
   - Another plugin's `modify` directive can change the arguments after the gate has judged them. Checking right before execution would need a core change.
-  - So the gate compares argument digests in `post_tool_call` and shows any mismatch.
+  - So the gate compares argument digests in `post_tool_call` and shows any mismatch. That is an audit record, not a check: the call has already run.
+  - The inventory (§14) establishes, for direct calls, wrapped calls (tool search, connector batches) and plugin-modified calls, whether any point lets the gate check the final arguments before execution. Any path without one is listed as outside enforcement, and the gate shows when an enabled plugin could modify arguments on it.
   - No enabled plugin does this today.
 - **Dynamic or opaque code.** Effects can only be estimated, and unknown effects need your words.
 - **Outside tool calls.**

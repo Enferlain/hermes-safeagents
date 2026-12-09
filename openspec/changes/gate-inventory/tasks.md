@@ -11,6 +11,7 @@
 - [ ] 2.2 Inventory reusable checks: Hermes's dangerous-pattern detection, hard floors and smart approval inputs, and the SafeAgents scan/guard checks; record for each what it returns and whether the gate can call it without side effects; verify with `file:line`.
 - [ ] 2.3 List what Hermes does outside tool calls (background review, memory and skill saves, cron, outbound webhooks, safe-worker mode, other non-tool actions) and whether a plugin hook sees each; verify with `file:line`.
 - [ ] 2.4 Re-verify the dispatch points of Appendix A on this build: hook order relative to middleware and `modify`, `block` beating `approve`, hook timeout and suppression, where the human approval wait happens; verify each with `file:line` and mark confirmed or changed.
+- [ ] 2.5 For direct calls, wrapped calls (tool search, connector batches) and plugin-modified calls, answer explicitly whether any point (hook, middleware, executor) lets the gate check the final arguments before execution; record each path as checkable or outside enforcement (SECURITY_GATE.md §13); verify each answer with `file:line`.
 
 ## 3. Chats, identity and approvals
 
