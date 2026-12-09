@@ -2,10 +2,10 @@
 
 ## Scope
 
-> **State location.** Runtime state (`trial/…` subpaths, `.venv-trial`) lives
-> in `~/.hermes/hermes-safeagents/` (default profile only), not in a source
-> checkout. Source references below that still name legacy paths predate the
-> move.
+> **Paths.** Runtime state lives in the state root `~/.hermes/hermes-safeagents/`
+> (default profile only), never in a source checkout. Relative `trial/…` and
+> `.venv-trial` paths below are relative to that state root. Trusted modules
+> such as `decision_models.py` ship in the plugin package.
 
 The desktop is the viewer/controller; the Hermes execution backend owns enforcement and approvals. SafeAgents remains whole-stack log-only at provisional cutoff 0.88. No new live blocking rules, automatic provider switches, host services, OpenShell changes, or credential changes are part of this deployment.
 
@@ -39,7 +39,7 @@ Visual follow-up evidence and pre-change JavaScript backups: `/home/imi/.hermes/
 
 ## Explicit decision-model choices — installed, Python activation pending
 
-Decision-model identity is not tied to the live/replay role. The trusted `trial/decision_models.py` catalogue offers `lite` (**D3 Lite**) and `qev` (**QEV**), requires allowlisted full model-path provenance, and exposes only sanitized identities and weight/template hashes. Missing or unrecognized provenance displays **Unknown model**, never an inferred identity from aliases or filenames.
+Decision-model identity is not tied to the live/replay role. The trusted `decision_models.py` catalogue (shipped in the plugin package) offers `lite` (**D3 Lite**) and `qev` (**QEV**), requires allowlisted full model-path provenance, and exposes only sanitized identities and weight/template hashes. Missing or unrecognized provenance displays **Unknown model**, never an inferred identity from aliases or filenames.
 
 Adapter startup requires `--model lite|qev` and verifies the selected live backend; it does not start or replace that backend. The pane separates **Live judge** runtime identity from **Replay records** storage health. Offline replay requires an explicit choice in the selector/API and invokes the fixed `replay_model.py --model …` runner. Replay never changes the live judge, executes stored tool calls, or enables enforcement. Existing provisional thresholds are unchanged and are not validated calibration for either model.
 

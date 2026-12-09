@@ -1,5 +1,18 @@
 schema: spec-driven
 
+context: |
+  Log-only security plugin for Hermes: nothing it does may block, approve, alter or execute an
+  agent's tool call unless a change explicitly moves toward enforcement and says so.
+  Hook callbacks never raise, never return a directive and only enqueue; Hermes treats a slow or
+  failing pre_tool_call as a block.
+  Private records stay local and owner-only; designs must say what is stored, how it is redacted
+  and how it is bounded.
+  The package deploys as a flat copy of src/hermes_safeagents/ (backend in WSL, plugin.js on
+  Windows); trusted modules load siblings by file path, and runtime state lives under
+  ~/.hermes/hermes-safeagents/, default Hermes profile only.
+  Tasks include offline tests runnable by scripts/check.py; new tracked files need a .gitignore
+  allowlist entry.
+
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
 # Include constraints an agent cannot infer by reading the code.

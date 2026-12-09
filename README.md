@@ -13,25 +13,43 @@ Evaluation and benchmark work lives separately in
 
 ## Status
 
-- Observation with Tier-1 session correlation, desktop review pane, offline
-  replay: implemented and verified.
-- Contextual enforcement (Tier-2 `pre_tool_call` directives, ALLOW/ASK/DENY):
-  designed, deliberately not implemented yet. Nothing here blocks or approves
-  actions today.
+- Observation with Tier-1 session correlation, the desktop review pane
+  (Overview and Details tabs), offline replay and plugin self-protection:
+  implemented and verified.
+- Authorization evidence collector (`HERMES_SAFEAGENTS_EVIDENCE=1`): opt-in,
+  running as a collector-only trial since 2026-12-04
+  ([COLLECTOR_TRIAL.md](docs/COLLECTOR_TRIAL.md)).
+- Shadow scorer (`HERMES_SAFEAGENTS_SHADOW=1`): implemented, off.
+- Enforcement: the agreed goal is in [SECURITY_GATE.md](docs/SECURITY_GATE.md).
+  Nothing there is built yet; nothing here blocks or approves actions today.
 
 ## Layout
 
-- `src/hermes_safeagents/` — plugin backend and desktop UI source. The deployed
-  plugin is a flat copy of this directory's contents:
-  backend → default-profile `~/.hermes/plugins/hermes-safeagents/`,
-  desktop UI → `%LOCALAPPDATA%/hermes/desktop-plugins/hermes-safeagents/`.
-  Trusted runtime scripts (`judge_adapter.py`, `replay_model.py`, `observe.py`,
-  `observation.py`, `decision_models.py`, `gguf_metadata.py`,
-  `replay_safety.py`) ship inside the package and load only from their own
-  directory — never from the state root or an evaluation checkout.
+`src/hermes_safeagents/` is the plugin. It deploys as a flat copy:
+backend → default-profile `~/.hermes/plugins/hermes-safeagents/`,
+desktop UI → `%LOCALAPPDATA%/hermes/desktop-plugins/hermes-safeagents/`.
+
+| Role | Files |
+|---|---|
+| Hermes hooks (registered in `__init__.py`) | `telemetry.py` (metadata-only observers), `evidence.py` (opt-in evidence collector), `shadow.py` (opt-in shadow scorer) |
+| Pane backend | `dashboard/plugin_api.py` (router), `service.py` (read/review/stack control), `overview.py`, `context.py`, `locate_match.py`, `managed_monitor.py`, `finding_titles.json` |
+| Pane UI | `desktop/plugin.js` |
+| Judge and replay runtime | `judge_adapter.py`, `observe.py`, `observation.py`, `replay_model.py`, `replay_qev.py`, `replay_safety.py`, `decision_models.py`, `gguf_metadata.py` |
+| Shared | `identity.py` (identifier validation), `selfguard.py` (self-protection checks, loaded by the SafeAgents proxy) |
+
+Trusted modules load each other by file path from their own directory, never
+from the state root, `sys.path` or an evaluation checkout.
+
+Elsewhere:
+
 - `tests/` — offline regression suites; synthetic owner-only fixtures only.
-- `docs/` — deployment mapping and observation procedures.
-- `scripts/check.py` — data-free check driver (temporary HOME, no real models).
+- `docs/` — procedures and design: [OBSERVATION.md](docs/OBSERVATION.md)
+  (observation, replay, shadow scoring), [SECURITY_APP.md](docs/SECURITY_APP.md)
+  (pane and deployment), [COLLECTOR_TRIAL.md](docs/COLLECTOR_TRIAL.md),
+  [SECURITY_GATE.md](docs/SECURITY_GATE.md) (enforcement goal).
+- `openspec/` — capability specs and archived changes.
+- `scripts/check.py` — data-free check driver (temporary HOME, no real models);
+  `scripts/build_finding_titles.py` regenerates `finding_titles.json`.
 
 ## Runtime state
 
@@ -41,6 +59,9 @@ runtime state, not source. They live under the plugin data directory
 historical `trial/` layout — `trial/private-observation/`,
 `trial/journal.jsonl`, `trial/logs/`, `.venv-trial/`. No state lives inside a
 source checkout.
+
+Work is tracked in beads (`bd ready`); see `CLAUDE.md` for contributor and
+agent conventions.
 
 ## Development
 

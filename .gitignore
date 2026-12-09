@@ -5,6 +5,8 @@
 !/.claude
 !/.codex
 !/.agents
+!/AGENTS.md
+!/CLAUDE.md
 !/openspec/
 !/.gitattributes
 !/.github/
@@ -72,9 +74,7 @@
 !/src/hermes_safeagents/desktop/plugin.js
 
 # Defense in depth for credentials, generated files and runtime stores.
-# Runtime state lives OUTSIDE this checkout; the state root still defaults to
-# the legacy safeagents-eval trial directory during the repo split (marked
-# TEMPORARY in the source).
+# Runtime state lives OUTSIDE this checkout, in ~/.hermes/hermes-safeagents/.
 .env
 .env.*
 .secrets
