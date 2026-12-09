@@ -2,7 +2,6 @@
 import contextlib
 import importlib.util
 import io
-import json
 import os
 import sys
 import tempfile
@@ -109,7 +108,7 @@ class ReplayModelTests(unittest.TestCase):
                       ['/init', module.EXECUTABLE, module.EXECUTABLE, 'wrong', 'args'],
                       ['/bin/something-else', module.EXECUTABLE, module.EXECUTABLE, '-m', 'x']):
             with patch.object(module, '_port_free', return_value=True), \
-                 patch.object(module.subprocess, 'Popen', return_value=MagicMock()) as start, \
+                 patch.object(module.subprocess, 'Popen', return_value=MagicMock()), \
                  patch.object(module, '_wrapper_argv', return_value=argv), \
                  patch.object(module.os, 'kill') as kill, \
                  patch.object(module.subprocess, 'run') as replay, \

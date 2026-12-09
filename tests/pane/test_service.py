@@ -159,7 +159,6 @@ class SecurityTests(unittest.TestCase):
             self.assertIsNone(saved['human_label'])
 
     def test_explicit_inspection_and_existing_id_local_label(self):
-        import shutil
         capture = self.capture()
         self.write('calls.jsonl', [capture])
         client = self.client()
@@ -345,7 +344,6 @@ class SecurityTests(unittest.TestCase):
 
     def test_journal_labels_bind_to_content_and_match_cli(self):
         import hashlib
-        import shutil
         capture = self.capture()
         self.write('calls.jsonl', [capture])
         journal = self.repo / 'trial/journal.jsonl'
@@ -552,7 +550,6 @@ class SecurityTests(unittest.TestCase):
         self.assertTrue(response.json()['truncated'])
 
     def test_journal_labels_remain_local_and_missing_counts_unknown(self):
-        import shutil
         (self.repo / 'trial/journal.jsonl').write_text(json.dumps(dict(id=1, time=2, judge=None, verdict='flagged')) + '\n')
         client = self.client()
         event = client.get('/events?all_sessions=true').json()['events'][0]
@@ -766,7 +763,7 @@ class StackControlTests(unittest.TestCase):
         self.assertTrue(self._wait_running())
 
     def test_model_timeout_reports_timeout_and_skips_dependents(self):
-        import sys, time
+        import sys
         components = self._components()
         components[0]['argv'] = [sys.executable, str(self.script), str(self.ports[0]), str(self._pidfile(0)), '30']
         components[0]['wait_port'] = True

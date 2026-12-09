@@ -1,7 +1,5 @@
 """Private observation storage tests; inert fixture text only."""
 import concurrent.futures
-import json
-import os
 from pathlib import Path
 import tempfile
 import unittest

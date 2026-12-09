@@ -10,12 +10,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SUITES = ('python', 'ui')
+DEFAULT_SUITES = ('lint', 'python', 'ui')
 
 
 def commands():
     python = sys.executable
     return {
+        'lint': [python, '-m', 'ruff', 'check', '--no-cache', '.'],
         'python': [python, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py', '-v'],
         'ui': ['node', '--test', 'tests/ui/test_plugin_ui.mjs'],
     }

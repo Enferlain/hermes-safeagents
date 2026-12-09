@@ -1,6 +1,5 @@
 """Metadata-only native observations. No approval authority, input capture or injection."""
 import atexit
-import hashlib
 import json
 import logging
 import os

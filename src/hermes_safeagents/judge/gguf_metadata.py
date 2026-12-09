@@ -20,7 +20,7 @@ def metadata(path):
                 return [value(subtype) for _ in range(n)]
             return num(fmts[t])
         assert f.read(4)==b'GGUF'
-        version,n_tensors,n_kv=num('I'),num('Q'),num('Q')
+        version,_n_tensors,n_kv=num('I'),num('Q'),num('Q')
         out={}
         for _ in range(n_kv):
             key=string(); v=value(num('I'))

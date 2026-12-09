@@ -73,6 +73,7 @@ agent conventions.
 uv sync --locked                 # dependency environment (or UV_PROJECT_ENVIRONMENT=.venv-checks)
 uv run --locked python scripts/check.py          # full data-free suite
 uv run --locked python scripts/check.py --suite ui   # UI suite only
+uv run --locked python scripts/check.py --suite lint # ruff (syntax errors and pyflakes)
 ```
 
 Backend tests require Linux/WSL (POSIX ownership semantics, fcntl). The UI

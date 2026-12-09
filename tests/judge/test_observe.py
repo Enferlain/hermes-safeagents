@@ -419,7 +419,7 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(self.store.read('replays.jsonl'), [])
 
     def test_audit_guard_isolated_child_and_real_store_cli(self):
-        module = self.module()
+        self.module()
         import subprocess
         root = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents' / 'judge'
         interpreter = sys.executable

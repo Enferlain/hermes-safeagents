@@ -66,6 +66,7 @@ uv sync --locked
 uv run --locked python scripts/check.py              # full data-free suite (what CI runs)
 uv run --locked python scripts/check.py --suite python
 uv run --locked python scripts/check.py --suite ui   # Node.js 24+
+uv run --locked python scripts/check.py --suite lint # ruff, pinned in the dev group
 ```
 
 Backend tests need Linux/WSL (POSIX ownership, fcntl). `check.py` runs them under a
@@ -117,4 +118,4 @@ See README.md for the module map.
 - **Owner approval** is required for deploying, changing the gateway environment,
   restarting services, or switching anything toward enforcement.
 - Keep `version` in step across `pyproject.toml`, `plugin.yaml` and
-  `dashboard/manifest.json`.
+  `dashboard/manifest.json` (`tests/repo/test_metadata.py` enforces it).

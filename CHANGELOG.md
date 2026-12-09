@@ -6,6 +6,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Checks: a `lint` suite in `scripts/check.py` (and so in CI) runs ruff 0.17.4, pinned in the dev dependency group, for syntax errors and pyflakes only; nine unused imports removed. A test keeps the version the same in `pyproject.toml`, `plugin.yaml` and `dashboard/manifest.json`.
+
 - One design on both tabs (OpenSpec `pane-one-design`):
   - a shared layer list with the same words;
   - card facts for every finding;

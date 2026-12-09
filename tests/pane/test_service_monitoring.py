@@ -1,7 +1,6 @@
 """Monitoring integrations use isolated owner-only fixtures, never private records."""
 import importlib.util
 import json
-import shutil
 from pathlib import Path
 import tempfile
 import time

@@ -41,8 +41,8 @@ def _install_safety(path):
     # CLI replay only: irreversible audit hook must never be installed by imports.
     # Preload dependencies before the hook prevents outside-store bytecode writes.
     sys.dont_write_bytecode = True
-    import base64, hashlib, math, socket, ssl, struct, subprocess, time
-    import urllib.request
+    import base64, hashlib, math, socket, ssl, struct, subprocess, time  # noqa: F401 -- preloaded before the audit hook
+    import urllib.request  # noqa: F401 -- preloaded before the audit hook
     import importlib.util
     _spec = importlib.util.spec_from_file_location('_replay_safety', Path(__file__).with_name('replay_safety.py'))
     _safety = importlib.util.module_from_spec(_spec)

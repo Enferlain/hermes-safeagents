@@ -17,3 +17,12 @@ package = false
 
 [tool.ruff]
 line-length = 120
+
+[tool.ruff.lint]
+# Correctness only (syntax errors, pyflakes); the dense one-line style elsewhere is deliberate.
+select = ["E9", "F"]
+
+[dependency-groups]
+dev = [
+    "ruff==0.17.4",
+]
