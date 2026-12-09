@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "hermes_safeagents",
+  "project_id": "8fa5f738-dbeb-4273-83c1-2fc835231a75"
+}

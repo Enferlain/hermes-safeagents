@@ -1,6 +1,10 @@
 # Exact publication allowlist. New files require deliberate review.
 # Exclusions do not delete or relocate local data.
 /*
+!/.beads
+!/.claude
+!/.codex
+!/.agents
 !/openspec/
 !/.gitattributes
 !/.github/
