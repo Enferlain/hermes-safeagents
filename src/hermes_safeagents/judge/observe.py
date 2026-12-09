@@ -98,7 +98,7 @@ def main(argv=None, *, store_factory=None):
         elif args.command == 'label':
             result = label(store, args.id, args.value, args.note)
         elif args.command == 'report':
-            journals = args.journal if args.journal is not None else [Path(__file__).resolve().parent / name for name in ('journal.jsonl', 'local-journal.jsonl')]
+            journals = args.journal if args.journal is not None else [Path(args.store).parent / name for name in ('journal.jsonl', 'local-journal.jsonl')]
             result = report(store, args.gap, journals)
         elif args.command == 'show':
             if not args.include_content:

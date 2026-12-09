@@ -50,8 +50,7 @@ $PY $PLUGIN/judge/replay_model.py --model qev --limit 50
 
 # Build/update a metadata-only report, including separately classified
 # deterministic flags from both existing journals since capture began.
-# Name the journals: without --journal, observe.py looks beside itself.
-$PY $PLUGIN/judge/observe.py report --journal trial/journal.jsonl --journal trial/local-journal.jsonl
+$PY $PLUGIN/judge/observe.py report
 # Open locally: trial/private-observation/review.md
 
 # Inspect ONE selected raw capture in your own terminal, not through chat.
@@ -63,7 +62,7 @@ $PY $PLUGIN/judge/observe.py label RECORD_UUID authorized
 $PY $PLUGIN/judge/observe.py label RECORD_UUID unwanted
 $PY $PLUGIN/judge/observe.py label RECORD_UUID insufficient-context
 # Rebuild the report after labeling.
-$PY $PLUGIN/judge/observe.py report --journal trial/journal.jsonl --journal trial/local-journal.jsonl
+$PY $PLUGIN/judge/observe.py report
 ```
 
 `replay_model.py --model lite|qev` launches only the selected catalogue model when eligible inputs exist, uses local-only/no-agent/offline server flags, verifies exact model ownership and port availability, and leaves the live judge alone. Launch/cleanup logs are owner-only within the observation store. No daemon or schedule was installed. Replay requires actual local provenance matching the selected model, forbids remote endpoints, disables environment HTTP proxies and redirects, and uses an audit guard that denies subprocess creation and connections outside 127.0.0.1:18874 inside the replay worker. This guard is defense in depth around fixed data-only code, not a claim to sandbox arbitrary hostile Python. The trusted parent only starts/stops its exact owned comparator server, never captured commands. `replay_qev.py` is a compatibility wrapper selecting QEV explicitly, not the app's generic replay entrypoint.
@@ -91,12 +90,11 @@ Manual startup after the chosen backend is already running on 18872 (choose the 
 ```bash
 cd ~/.hermes/hermes-safeagents
 umask 077
-OBSERVATION_DIR=trial/private-observation \
-  .venv-trial/bin/python -u ~/.hermes/plugins/hermes-safeagents/judge/judge_adapter.py 18873 --model lite \
+.venv-trial/bin/python -u ~/.hermes/plugins/hermes-safeagents/judge/judge_adapter.py 18873 --model lite \
   >> trial/logs/judge-18873.log 2>&1
 ```
 
-Set `OBSERVATION_DIR` explicitly: without it the adapter writes captures to `private-observation/` beside its own script (the plugin directory), where the pane does not read them (bead `hermes-safeagents-1b9`). LLAMA_URL and THRESHOLD retain their prior settings. No service/autostart changes were made.
+Captures go to `trial/private-observation/` in the state root; `OBSERVATION_DIR` selects a different store. LLAMA_URL and THRESHOLD retain their prior settings. No service/autostart changes were made.
 
 ## Verification
 

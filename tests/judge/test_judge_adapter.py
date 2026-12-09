@@ -15,6 +15,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents' / 'judge'))
 
 import judge_adapter as adapter
+
+
+class DefaultStoreTests(unittest.TestCase):
+    def test_default_store_is_the_state_root_not_the_plugin_folder(self):
+        self.assertEqual(adapter.DEFAULT_STORE, Path.home() / '.hermes/hermes-safeagents/trial/private-observation')
+        self.assertNotEqual(adapter.DEFAULT_STORE.parent, Path(adapter.__file__).resolve().parent)
 from safeagents.guard import Config, analyze
 from safeagents.judge import Judge
 

@@ -643,6 +643,11 @@ class StackControlTests(unittest.TestCase):
             repo_root=self.repo, hermes_home=self.home,
             stack_components=self._components())
 
+    def test_default_judge_recipe_writes_captures_to_the_store_the_pane_reads(self):
+        judge = next(c for c in self.service._default_stack() if c['id'] == 'judge')
+        self.assertEqual(judge['env']['OBSERVATION_DIR'], str(self.service.store_path))
+        self.assertEqual(Path(judge['argv'][1]), self.service.package_root / 'judge' / 'judge_adapter.py')
+
     def _components(self):
         import sys
         return [

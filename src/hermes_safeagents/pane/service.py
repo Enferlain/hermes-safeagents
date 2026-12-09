@@ -190,7 +190,7 @@ class SecurityService:
              'env': {}, 'log': logs / 'llama-18872.log', 'wait_port': True},
             {'id': 'judge', 'label': 'Judge adapter', 'port': 18873, 'requires': 'model',
              'argv': [str(venv_python), str(self.package_root / 'judge' / 'judge_adapter.py'), '18873', '--model', 'lite'],
-             'env': {}, 'log': logs / 'judge-18873.log'},
+             'env': {'OBSERVATION_DIR': str(self.store_path)}, 'log': logs / 'judge-18873.log'},
             {'id': 'proxy', 'label': 'SafeAgents proxy', 'port': 8788,
              'argv': [str(venv_python), '-m', 'safeagents.cli', 'start', 'https://api.z.ai', '8788',
                       '--log-only', '--judge-url', 'http://127.0.0.1:18873',

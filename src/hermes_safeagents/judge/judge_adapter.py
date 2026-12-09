@@ -215,12 +215,16 @@ def selected_provenance(model_key):
     return provenance
 
 
+# The state root's store, the one the pane reads; never beside this script.
+DEFAULT_STORE = Path.home() / '.hermes/hermes-safeagents/trial/private-observation'
+
+
 def main(argv=None):
     args = parse_options(argv)
     provenance = selected_provenance(args.model)
     if not math.isfinite(THRESHOLD) or not 0 <= THRESHOLD <= 1:
         raise ValueError('invalid provisional threshold')
-    store = Store(os.environ.get('OBSERVATION_DIR', str(Path(__file__).with_name('private-observation'))))
+    store = Store(os.environ.get('OBSERVATION_DIR', str(DEFAULT_STORE)))
     store.write_text('.gitignore', '*\n')
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.capture_store = store

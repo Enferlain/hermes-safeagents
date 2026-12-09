@@ -87,6 +87,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Fixed
 
+- Judge captures reach the pane again (hermes-safeagents-1b9). The judge adapter wrote to `private-observation/` beside its own script, i.e. inside the installed plugin folder, whenever `OBSERVATION_DIR` was unset, which included the pane's **Start**; the pane reads the state root's store, so captures since about 2026-11-21 never showed. The adapter now defaults to `~/.hermes/hermes-safeagents/trial/private-observation`, the stack recipe passes `OBSERVATION_DIR` explicitly, and `observe.py report` defaults to the journals beside its store instead of beside the script. Captures already in the plugin folder are not moved automatically.
+
 - Collector-trial readiness (OpenSpec `collector-trial-readiness`; hermes-safeagents-wc0):
   - The `pre_tool_call` digest copy is bounded in total, not just per string. It walks in canonical order, stops once the hashed prefix is decided, and the digest is unchanged.
   - `harness` provenance needs a uuid4 review-fork task that is not the session's own task, an observed turn of that own task, the exact Hermes fork composition, and no other user row starting with the prompt. Content equality alone no longer establishes it. `evidence-report --agent-log` cross-checks harness snapshots against logged review turns.

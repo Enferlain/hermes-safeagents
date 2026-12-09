@@ -344,6 +344,11 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(run(['label', capture()['id'], 'authorized', '--note', 'INERT_PRIVATE_NOTE'])[0], 0)
         missing = Path(self.tmp.name) / 'missing-inert-journal.jsonl'
         self.assertEqual(run(['report', '--journal', str(missing)])[0], 0)
+        # Without --journal the report reads the journals beside the store, never beside the script.
+        with patch.object(module, 'report', return_value={}) as report:
+            self.assertEqual(run(['report'])[0], 0)
+        self.assertEqual(report.call_args.args[2], [self.store.path.parent / 'journal.jsonl',
+                                                    self.store.path.parent / 'local-journal.jsonl'])
         with patch.object(module, '_install_safety') as safety, patch.object(module, 'replay', side_effect=ConnectionError('INERT_PRIVATE_HTTP_BODY')):
             code, text = run(['replay', '--model', 'qev', '--limit', '1'])
             self.assertEqual(code, 1)
