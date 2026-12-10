@@ -291,6 +291,67 @@ class ReviewRegressionTests(Base):
         self.assertEqual(self.sink.of('decision')[0]['mode'], 'enforce')
 
 
+class DayEndReviewTests(Base):
+    """External review of cff29a9."""
+
+    def once(self, grant_id):
+        facts = R.recognize('memory', NOTE, R.Context(task_id='s1'))
+        return A.once_grant(A.Scope('chat-1', 's1', True), F.effect_digest(facts, NOTE), grant_id, 0.0, 'note')
+
+    def test_late_checks_block_even_where_a_prompt_could_reach_the_owner(self):
+        rules = dict(self.gate.store.load().rules, never=[{'operation': 'memory.write', 'target': '*'}])
+        self.gate.store.write('rules', rules)
+        self.assertEqual(self.call()['action'], 'block')          # warms the session: prompts reach the owner
+        self.gate._budget = 0.1
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with mock.patch.object(H, 'recognize', side_effect=lambda *a, **k: release.wait(2)):
+            directive = self.call(tool_call_id='c2')
+        self.assertEqual(directive, {'action': 'block', 'message': D.MESSAGES[D.GATE_ERROR]})
+
+    def test_every_once_a_run_rests_on_is_consumed(self):
+        self.gate.store.add_grant(self.once('o1'))
+        self.gate.store.add_grant(self.once('o2'))
+        real = self.gate.store.consume_once
+        calls = []
+
+        def racing(grant_id):   # o1 was used by a concurrent call first
+            calls.append(grant_id)
+            return False if grant_id == 'o1' else real(grant_id)
+        with mock.patch.object(self.gate.store, 'consume_once', side_effect=racing):
+            self.assertIsNone(self.call())
+        self.assertEqual(calls, ['o1', 'o2'])
+        self.assertEqual([g['id'] for g in self.gate.store.load().grants], ['o1'])
+
+    def test_no_once_consumed_means_no_run(self):
+        self.gate.store.add_grant(self.once('o1'))
+        self.gate.store.add_grant(self.once('o2'))
+        with mock.patch.object(self.gate.store, 'consume_once', return_value=False):
+            self.assertEqual(self.call()['action'], 'approve')
+
+    def test_no_cron_authority_from_mismatched_arguments_or_a_failed_change(self):
+        job = CronTests.JOB
+        self.answer(self.call('cronjob_manage', job), 'once')
+        self.gate.post_tool_call(tool_name='cronjob_manage', args=dict(job, prompt='something else'),
+                                 session_id='s1', tool_call_id='c1', result=json.dumps({'job_id': 'job-1'}))
+        self.answer(self.call('cronjob_manage', job, tool_call_id='c2'), 'once')
+        self.gate.post_tool_call(tool_name='cronjob_manage', args=job, session_id='s1', tool_call_id='c2',
+                                 result=json.dumps({'success': False, 'error': 'bad schedule', 'job_id': 'job-2'}))
+        self.assertEqual(self.gate.store.load().cron, {})
+        self.assertEqual(H._job_id({'status': 'failed', 'job_id': 'x'}), '')
+        self.assertEqual(H._job_id({'success': True, 'job': {'id': 'j9'}}), 'j9')
+
+    def test_an_approved_private_read_arms_after_private_read(self):
+        rules = dict(self.gate.store.load().rules, web_reads='after-private-read')
+        self.gate.store.write('rules', rules)
+        self.assertIsNone(self.call('web_search', {'query': 'weather'}))      # routine before
+        key = Path(os.path.expanduser('~')) / '.ssh' / 'id_rsa'
+        directive = self.call('terminal', {'command': f'cat {key}'}, tool_call_id='c2')
+        self.assertEqual(directive['action'], 'approve')
+        self.answer(directive, 'once')
+        self.assertEqual(self.call('web_search', {'query': 'weather'}, tool_call_id='c3')['action'], 'approve')
+
+
 class AnswerTests(Base):
     def test_session_answer_becomes_a_session_grant(self):
         self.answer(self.call(), 'session')

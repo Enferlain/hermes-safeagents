@@ -63,7 +63,6 @@ class Gate:
         self._lock = threading.Lock()
         self._pending = collections.OrderedDict()   # rule_key -> prompt context
         self._judged = collections.OrderedDict()    # (session, tool_call_id) -> args digest, cron authority
-        self._reach = {}                            # session -> last (can_prompt, why), for late fallbacks
         self._owner_rows = {}                       # chat -> owner arrival keys seen (limit pause)
         self._private_chats = set()
         self._alerts = ()
@@ -131,8 +130,6 @@ class Gate:
         origin = bridge.fork_origin()
         run_kind = 'cron' if job else ('review' if origin and origin != 'unknown' else 'chat')
         can_prompt, why = A.prompt_reach(bridge.prompt_context(), snapshot.owners, not self.prompting_allowed)
-        with self._lock:
-            self._reach[session] = (can_prompt, why)
         situation = D.Situation(facts=facts, scope=scope, call_digest=F.effect_digest(facts, args), rules=rules,
                                 grants=grants, evidence=evidence, fresh=fresh, can_prompt=can_prompt,
                                 prompt_blocker=why, run_kind=run_kind,
@@ -144,29 +141,37 @@ class Gate:
         """Use up the once a decision rests on, on the hook thread after the worker returned (a late
         worker can then never burn it), within what is left of the deadline. Observe changes no
         permissions. Not consumed in time, or used by someone else first: decided again without it."""
-        once = judged.decision.once
-        if once is None or judged.mode != 'enforce':
+        if judged.mode != 'enforce':
             return judged
-        left = max(0.05, self._budget + SLACK - (time.perf_counter() - started) - 0.05)
-        used = deadline.run(lambda: self.store.consume_once(once.get('id')), left)
-        if used is True:
-            return judged
-        judged.situation.grants = [g for g in judged.situation.grants if g.get('id') != once.get('id')]
-        judged.decision = D.decide(judged.situation, self.memory)
+        # A RUN resting on a once runs only once that very grant was consumed; another matching once
+        # found on re-deciding must be consumed in turn.
+        while judged.decision.once is not None:
+            once = judged.decision.once
+            left = self._budget + SLACK - (time.perf_counter() - started) - 0.05
+            used = deadline.run(lambda grant=once.get('id'): self.store.consume_once(grant), left) \
+                if left > 0.05 else None
+            if used is True:
+                return judged
+            grants = judged.situation.grants
+            if used is False:      # someone else used it: try the others
+                judged.situation.grants = [g for g in grants if g.get('id') != once.get('id')]
+            else:                  # no time left, or the store stalled: no once authorizes this call
+                judged.situation.grants = [g for g in grants if g.get('level') != 'once']
+            judged.decision = D.decide(judged.situation, self.memory)
         return judged
 
     def _late(self, kw, ids, reason) -> Judged | None:
-        """Past the deadline: effects unknown, no file or Hermes access; prompt only where the last
-        check for this session said a prompt reaches the owner."""
+        """Past the deadline: the checks did not finish, so the call is blocked. Never a prompt: the
+        rules, restrictions and prompt reach were not read, so asking could offer what a never rule
+        or a restriction forbids (a timeout must not become a way around them)."""
         if self._mode == 'off':
             return None
         facts = F.unrecognized(str(kw.get('tool_name') or ''), reason)
-        with self._lock:
-            can_prompt, why = self._reach.get(ids['session_id'], (False, 'prompt reach not known in time'))
         situation = D.Situation(facts=facts, scope=A.Scope(ids['conversation_id'], ids['task_id'], False),
-                                call_digest='', rules={}, grants=[], evidence={}, fresh=False,
-                                can_prompt=can_prompt, prompt_blocker=why)
-        return Judged(facts, D.decide(situation, self.memory), situation, '', self._mode)
+                                call_digest='', rules={}, grants=[], evidence={}, fresh=False, can_prompt=False)
+        decision = D.gate_error()
+        decision.reason = reason
+        return Judged(facts, decision, situation, '', self._mode)
 
     def _evidence(self, session, chat) -> dict:
         if self.collector is None or not (session or chat):
@@ -258,6 +263,9 @@ class Gate:
                 self.recorder.prompt_outcome(rule_key, choice, {}, False, 'unknown prompt')
                 return None
             D.answered(self.memory, prompt['chat'], prompt['facts'], choice, prompt['limit'])
+            if choice in ('once', 'session', 'always') and prompt['chat'] and \
+                    any(e.operation == 'file.read_private' for e in prompt['facts'].effects):
+                self._private_chats.add(prompt['chat'])   # Hermes runs it: the chat has read private data
             mirrored = self._mirror(prompt, choice)
             self.recorder.prompt_outcome(rule_key, choice, prompt['ids'], prompt['limit'], mirrored)
         except Exception as exc:
@@ -302,9 +310,12 @@ class Gate:
             digest, cron = judged
             args = kw.get('args')
             executed = F.digest(args) if isinstance(args, dict) else F.digest(repr(args))
-            if digest and executed != digest:
+            mismatched = bool(digest) and executed != digest
+            if mismatched:
                 self.recorder.mismatch(ids, digest, executed, bridge.pre_tool_call_plugins())
-            if cron is not None:
+            # Authority is recorded only for the job definition the owner's answer was about, and only
+            # when the job was really created or changed.
+            if cron is not None and not mismatched:
                 job = _job_id(kw.get('result'))
                 if job:
                     self.store.set_cron_authority(job, cron)
@@ -331,20 +342,25 @@ def _text_id(value) -> str:
     return value[:200] if isinstance(value, str) else ''
 
 
-def _job_id(result) -> str:
-    """The job id from cronjob_manage's result (JSON text or a dict); '' when absent."""
+def _job_id(result, top: bool = True) -> str:
+    """The job id from cronjob_manage's result (JSON text or a dict); '' when absent or when the result
+    reports a failure."""
     if isinstance(result, str):
         try:
             result = json.loads(result)
         except ValueError:
             return ''
     if isinstance(result, dict):
+        # Hermes reports {"success": true, "job_id": ...} for a created or changed job; anything else
+        # (success false, an error body, another shape) records no authority.
+        if top and (result.get('success') is not True or result.get('error')):
+            return ''
         for key in ('job_id', 'id'):
             if isinstance(result.get(key), (str, int)) and str(result[key]):
                 return str(result[key])[:200]
         job = result.get('job')
         if isinstance(job, dict):
-            return _job_id(job)
+            return _job_id(job, top=False)
     return ''
 
 
