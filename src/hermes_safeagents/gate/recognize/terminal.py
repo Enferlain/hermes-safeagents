@@ -686,7 +686,7 @@ def _remote_url(b, cwd, rest):
 PUSH_FLAGS = {'force': 'force', 'force-with-lease': 'force', 'force-if-includes': 'force', 'mirror': 'mirror',
               'all': 'all', 'branches': 'all', 'tags': 'all', 'delete': 'delete', 'set-upstream': '', 'quiet': '',
               'verbose': '', 'dry-run': '', 'no-verify': '', 'verify': '', 'atomic': '', 'no-atomic': '',
-              'porcelain': '', 'progress': '', 'no-progress': '', 'follow-tags': '', 'no-follow-tags': '',
+              'porcelain': '', 'progress': '', 'no-progress': '', 'follow-tags': 'follow-tags', 'no-follow-tags': 'no-follow-tags',
               'ipv4': '', 'ipv6': '', 'no-force-with-lease': '', 'thin': '', 'no-thin': '', 'prune': 'prune'}
 PUSH_VALUE_FLAGS = {'push-option', 'repo', 'recurse-submodules', 'signed'}
 PUSH_SHORT = {'f': 'force', 'u': '', 'q': '', 'v': '', 'n': '', 'd': 'delete', '4': '', '6': ''}
@@ -716,6 +716,8 @@ def _push_options(rest):
                     index += 1
                 if flag == 'repo':
                     repo = value
+                if flag == 'recurse-submodules' and value not in ('no', 'check'):
+                    kinds.add('submodules')   # on-demand / only push other repositories
                 continue
             kinds.add(PUSH_FLAGS[flag])
             continue
@@ -754,6 +756,11 @@ def _push(b, cwd, rest):
         b.unknown.append(unreadable)
         return
     config = state.push_config
+    follow_tags = 'follow-tags' in kinds or (git_true(config, 'push.followtags') and 'no-follow-tags' not in kinds)
+    if follow_tags or 'submodules' in kinds or \
+            config.get('push.recursesubmodules', 'no').lower() not in ('no', 'check', 'false'):
+        b.unknown.append('push that may publish more refs or repositories (tags or submodules)')
+        return
     explicit_remote = repo or (positional[0] if positional else None)
     refspecs = list(positional) if repo else positional[1:]
     while 'tag' in refspecs:   # `git push origin tag v1` means refs/tags/v1
@@ -769,10 +776,12 @@ def _push(b, cwd, rest):
         branch = state.branch
         explicit_remote = config.get(f'branch.{branch}.pushremote') or config.get('remote.pushdefault') or \
             config.get(f'branch.{branch}.remote') or 'origin'
+    if git_true(config, f'remote.{explicit_remote}.mirror'):
+        kinds |= {'mirror', 'all', 'force', 'delete'}   # a mirror remote pushes every ref, forced
     if not refspecs and 'all' not in kinds:
         # Which branches go where then depends on push.default and the remote's push refspecs.
         if config.get('push.default', 'simple') not in ('simple', 'current') or \
-                f'remote.{explicit_remote}.push' in config or f'remote.{explicit_remote}.mirror' in config:
+                f'remote.{explicit_remote}.push' in config:
             b.unknown.append('push whose destination depends on git configuration')
             return
         merge = config.get(f'branch.{state.branch}.merge', '')
@@ -793,8 +802,6 @@ def _push(b, cwd, rest):
     if not urls or not all(refspecs):
         b.unknown.append('push of an unknown branch or remote')
         return
-    if f'remote.{explicit_remote}.mirror' in config:
-        kinds |= {'all', 'force', 'delete'}
     force = 'force' in kinds or any(spec.startswith('+') for spec in refspecs)
     if 'all' in kinds:
         refspecs = ['*']
@@ -817,6 +824,20 @@ def _push(b, cwd, rest):
             branch = branch.removeprefix('refs/heads/')
             b.add(operation, f'{identity}#{branch}', f'push {branch} to {identity}' +
                   (' (force)' if operation == 'git.push.force' else ''))
+
+
+def git_true(config: dict, key: str) -> bool:
+    """A git boolean as git reads it: a key present with no value is true, as are yes/on/true and any
+    nonzero integer; absent is false."""
+    if key not in config:
+        return False
+    value = str(config[key]).strip().lower()
+    if value in ('', 'true', 'yes', 'on'):
+        return True
+    try:
+        return int(value) != 0
+    except ValueError:
+        return False
 
 
 def normalize_url(url: str) -> str:

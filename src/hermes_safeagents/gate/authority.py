@@ -196,7 +196,7 @@ def always_rule(effect: F.Effect, facts: F.Facts | None = None) -> dict:
 
 # --- who would answer a prompt ----------------------------------------------------------------
 
-LOCAL_SURFACES = frozenset({'', 'cli', 'tui', 'desktop', 'local'})
+LOCAL_SOURCES = frozenset({'desktop', 'tui'})
 
 
 def prompt_reach(context: dict, owners: frozenset, drifted: bool = False) -> tuple[bool, str]:
@@ -207,10 +207,17 @@ def prompt_reach(context: dict, owners: frozenset, drifted: bool = False) -> tup
         return False, "Hermes's approval code changed since the inventory"
     if not context.get('will_ask'):
         return False, 'Hermes would not ask anyone here (yolo, approvals off, unattended, cron or a fork)'
-    platform = str(context.get('platform') or '')
+    platform, source = str(context.get('platform') or ''), str(context.get('source') or '')
+    # Local surfaces first: the desktop/TUI server sets HERMES_GATEWAY_SESSION, so Hermes's gateway test
+    # is true there too, but those turns bind no platform, only their source, and the host answers as
+    # the owner (inventory 13). The gateway daemon's own `local` platform is owner-local as well.
+    if not platform and source in LOCAL_SOURCES:
+        return True, ''
+    if platform == 'local':
+        return True, ''
     if context.get('is_gateway'):
         return _gateway_reach(context, owners)
-    if platform in LOCAL_SURFACES and (context.get('is_cli') or platform in ('tui', 'desktop')):
+    if not platform and context.get('is_cli'):
         return True, ''
     return False, f'no owner-only approval surface here ({platform or "unknown surface"})'
 

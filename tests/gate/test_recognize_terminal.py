@@ -102,6 +102,34 @@ class TerminalTests(unittest.TestCase):
                       self.ops(self.run_cmd('git push origin tag v1')))
         self.assertTrue(self.run_cmd('git push ext::sh main').unknown)
 
+    def test_push_that_may_publish_more_is_unknown(self):
+        for command in ('git push --follow-tags origin main', 'git push --recurse-submodules=on-demand origin main'):
+            with self.subTest(command=command):
+                self.assertTrue(self.run_cmd(command).unknown)
+        self.assertFalse(self.run_cmd('git push --recurse-submodules=check origin main').unknown)
+        git('config', 'push.followTags', 'true', cwd=self.repo)
+        self.assertTrue(self.run_cmd('git push origin main').unknown)
+        git('config', 'push.followTags', 'false', cwd=self.repo)
+        git('config', 'push.recurseSubmodules', 'on-demand', cwd=self.repo)
+        self.assertTrue(self.run_cmd('git push origin main').unknown)
+
+    def test_configured_mirror_and_last_config_value(self):
+        git('config', 'remote.origin.mirror', 'true', cwd=self.repo)
+        ops = {op for op, _ in self.ops(self.run_cmd('git push origin'))}
+        self.assertTrue({'git.push.force', 'git.push.delete'} <= ops)
+        git('config', 'remote.origin.mirror', 'false', cwd=self.repo)
+        git('config', '--add', 'push.default', 'upstream', cwd=self.repo)
+        git('config', '--add', 'push.default', 'simple', cwd=self.repo)   # git uses the last value
+        self.assertFalse(self.run_cmd('git push').unknown)
+
+    def test_bare_config_keys_are_true(self):
+        config = self.repo / '.git' / 'config'
+        config.write_text(config.read_text() + '[remote "origin"]\n\tmirror\n')
+        ops = {op for op, _ in self.ops(self.run_cmd('git push origin'))}
+        self.assertTrue({'git.push.force', 'git.push.delete'} <= ops)
+        config.write_text(config.read_text().replace('\tmirror\n', '') + '[push]\n\tfollowTags\n')
+        self.assertTrue(self.run_cmd('git push origin main').unknown)
+
     def test_scp_relative_and_absolute_paths_differ(self):
         from gate._load import gate as load
         T = load('recognize.terminal')

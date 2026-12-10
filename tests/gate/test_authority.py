@@ -170,8 +170,20 @@ class PromptReachTests(unittest.TestCase):
                 'chat_type': 'dm', 'approvers': ['me'], 'approvers_only': False, 'admins': frozenset(), **overrides}
 
     def test_desktop_and_cli_prompt(self):
-        self.assertTrue(A.prompt_reach({'will_ask': True, 'platform': 'desktop'}, frozenset())[0])
+        # What a real desktop/TUI turn looks like: no platform, its source, and the gateway and CLI flags set.
+        desktop = {'will_ask': True, 'platform': '', 'source': 'desktop', 'is_gateway': True, 'is_cli': True,
+                   'approvers': ['*']}
+        self.assertTrue(A.prompt_reach(desktop, frozenset())[0])
+        self.assertTrue(A.prompt_reach({**desktop, 'source': 'tui'}, frozenset())[0])
         self.assertTrue(A.prompt_reach({'will_ask': True, 'platform': '', 'is_cli': True}, frozenset())[0])
+        self.assertTrue(A.prompt_reach({'will_ask': True, 'platform': 'local', 'is_gateway': True}, frozenset())[0])
+
+    def test_named_platforms_and_legacy_gateway_sessions_are_not_local(self):
+        legacy = {'will_ask': True, 'platform': '', 'source': '', 'is_gateway': True, 'is_cli': True, 'approvers': ['*']}
+        self.assertFalse(A.prompt_reach(legacy, frozenset())[0])
+        for platform in ('desktop', 'tui', 'cli'):   # a plugin may register any platform name
+            with self.subTest(platform=platform):
+                self.assertFalse(A.prompt_reach({**legacy, 'platform': platform}, frozenset())[0])
 
     def test_hermes_would_not_ask(self):
         # cron, yolo, hermes -z, unattended turns and detached forks all make hermes_will_ask False

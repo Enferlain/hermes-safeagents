@@ -208,7 +208,7 @@ def _filter_overrides(toplevel: Path, budget: Budget) -> tuple:
 
 
 # Config that decides where a push goes when the command does not say (git-push(1), git-config(1)).
-PUSH_ROUTING = (r'^(push\.default|remote\.pushdefault|branch\..*\.(pushremote|remote|merge)|remote\..*\.(push|mirror)'
+PUSH_ROUTING = (r'^(push\.default|push\.followtags|push\.recursesubmodules|remote\.pushdefault|branch\..*\.(pushremote|remote|merge)|remote\..*\.(push|mirror)'
                 r'|url\..*\.(insteadof|pushinsteadof))$')
 
 
@@ -273,7 +273,7 @@ def git_state(path: Path, budget: Budget) -> GitState | None:
     push_config = {}
     for line in routing.splitlines():
         name, _, value = line.partition(' ')
-        push_config.setdefault(config_key(name), value)
+        push_config[config_key(name)] = value   # git uses the last value it reads
     try:
         branch = _git(['symbolic-ref', '--quiet', '--short', 'HEAD'], toplevel, budget).strip()
     except Unknown:

@@ -161,11 +161,14 @@ def prompt_context() -> dict:
         from approval.gate import _presence
         will_ask = hermes_will_ask()
         _callback, is_cli, is_gateway, _is_ask = _presence(None)
+        from gateway.session_context import get_session_env
         platform = approval_context._get_session_platform() or ''
+        # Desktop and TUI turns bind no platform, only HERMES_SESSION_SOURCE (gateway/session_context.py).
+        source = str(get_session_env('HERMES_SESSION_SOURCE', '') or '')
         authority = approval_context.prompt_authority()
         config = approval_context._get_approval_config() or {}
         context = {'will_ask': bool(will_ask), 'is_cli': bool(is_cli), 'is_gateway': bool(is_gateway),
-                   'platform': str(platform), 'requester': str(authority.get('requester_id') or ''),
+                   'platform': str(platform), 'source': source, 'requester': str(authority.get('requester_id') or ''),
                    'chat_type': str(authority.get('chat_type') or ''), 'approvers': authority.get('approvers'),
                    'approvers_only': config.get('approvers_only') is True}
         if context['is_gateway']:
