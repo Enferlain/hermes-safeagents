@@ -82,8 +82,8 @@ def cronjob_manage(tool, args, ctx):
     job = str(args.get('job_id') or args.get('name') or 'new job')
     if action in ('list', 'get', 'show', 'status', 'history', 'logs'):
         return F.Facts(tool=tool, effects=(F.Effect('session.read', f'cron {job}'),), action=f'{action} cron jobs')
-    definition = {key: args.get(key) for key in ('schedule', 'prompt', 'script', 'skills', 'enabled_toolsets', 'workdir',
-                                                  'deliver', 'no_agent', 'context_from', 'monitor')}
+    # Every setting, so a once grant or recorded authority never covers a changed job.
+    definition = {key: value for key, value in args.items() if key != 'action'}
     return F.Facts(tool=tool, effects=(F.Effect('cron.change', job),), content_digests=(F.digest(definition),),
                    action=f'{action or "change"} cron job {job}', details={'cron_action': action, 'cron_job': job,
                                                                           'cron_definition': F.digest(definition)})

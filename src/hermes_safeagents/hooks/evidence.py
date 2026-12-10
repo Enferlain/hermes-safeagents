@@ -721,6 +721,7 @@ class EvidenceCollector:
                 injected = 'hcom' if HCOM_BATCH.match(text) else ('task' if initiated_by != 'user' else None)
                 sender = self._admitted_sender(platform, text, stamp) if channel == 'gateway' else None
                 arrival = {'row_key': key, 'timestamp': stamp, 'channel': channel, 'sender': sender,
+                           'sender_basis': 'correlated' if sender else None,
                            'historical': historical, 'unverified': bool(injectors), 'injected': injected}
                 self._bounded_put(chat['arrivals'], key, arrival, ARRIVALS_PER_CHAT)
                 arrivals.append(arrival)

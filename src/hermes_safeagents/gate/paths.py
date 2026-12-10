@@ -207,12 +207,28 @@ def _filter_overrides(toplevel: Path, budget: Budget) -> tuple:
     return tuple(overrides)
 
 
+# Config that decides where a push goes when the command does not say (git-push(1), git-config(1)).
+PUSH_ROUTING = (r'^(push\.default|remote\.pushdefault|branch\..*\.(pushremote|remote|merge)|remote\..*\.(push|mirror)'
+                r'|url\..*\.(insteadof|pushinsteadof))$')
+
+
+def config_key(name: str) -> str:
+    """A git config key as git compares it: section and variable are case-insensitive, the
+    subsection (a branch, remote or URL) is not."""
+    parts = name.split('.')
+    if len(parts) < 3:
+        return name.lower()
+    return f'{parts[0].lower()}.{".".join(parts[1:-1])}.{parts[-1].lower()}'
+
+
 @dataclass
 class GitState:
     toplevel: Path
     changed: list            # paths (relative to toplevel) modified, staged or untracked
     remotes: dict            # name -> fetch URL
     branch: str = ''         # current branch, '' when detached or unknown
+    push_urls: dict = field(default_factory=dict)    # name -> push URLs (pushurl and insteadOf applied)
+    push_config: dict = field(default_factory=dict)  # push routing keys (lower-case) -> values
 
 
 def git_state(path: Path, budget: Budget) -> GitState | None:
@@ -241,16 +257,28 @@ def git_state(path: Path, budget: Budget) -> GitState | None:
         changed.append(entry[3:])
         if entry[0] in 'RC':  # renames carry the source path next
             index += 1
-    remotes = {}
+    remotes, push_urls = {}, {}
     for line in _git(['remote', '-v'], toplevel, budget).splitlines():
         parts = line.split()
         if len(parts) >= 3 and parts[2] == '(fetch)':
             remotes[parts[0]] = parts[1]
+        elif len(parts) >= 3 and parts[2] == '(push)':
+            push_urls.setdefault(parts[0], []).append(parts[1])
+    try:
+        routing = _git(['config', '--includes', '--get-regexp', PUSH_ROUTING], toplevel, budget)
+    except Unknown as exc:
+        if str(exc) != 'git failed':   # exit 1: no such keys
+            raise
+        routing = ''
+    push_config = {}
+    for line in routing.splitlines():
+        name, _, value = line.partition(' ')
+        push_config.setdefault(config_key(name), value)
     try:
         branch = _git(['symbolic-ref', '--quiet', '--short', 'HEAD'], toplevel, budget).strip()
     except Unknown:
         branch = ''
-    return GitState(toplevel, changed, remotes, branch)
+    return GitState(toplevel, changed, remotes, branch, push_urls, push_config)
 
 
 def relative_to(path: Path, root: Path) -> str | None:

@@ -152,6 +152,28 @@ def hermes_will_ask():
     return _call(False, run)
 
 
+def prompt_context() -> dict:
+    """What decides whether a gate prompt reaches only the owner (inventory sections 9 and 13): whether
+    Hermes will ask at all, the surface, and for a gateway chat its requester, chat type, approvers and
+    admins. Any failure gives ``{'will_ask': False}`` (no prompt)."""
+    def run():
+        from approval import context as approval_context
+        from approval.gate import _presence
+        will_ask = hermes_will_ask()
+        _callback, is_cli, is_gateway, _is_ask = _presence(None)
+        platform = approval_context._get_session_platform() or ''
+        authority = approval_context.prompt_authority()
+        config = approval_context._get_approval_config() or {}
+        context = {'will_ask': bool(will_ask), 'is_cli': bool(is_cli), 'is_gateway': bool(is_gateway),
+                   'platform': str(platform), 'requester': str(authority.get('requester_id') or ''),
+                   'chat_type': str(authority.get('chat_type') or ''), 'approvers': authority.get('approvers'),
+                   'approvers_only': config.get('approvers_only') is True}
+        if context['is_gateway']:
+            context['admins'] = gateway_admin_ids(context['platform'], context['chat_type'])
+        return context
+    return _call({'will_ask': False}, run)
+
+
 def approval_settings() -> dict:
     """``approvers``, ``approvers_only`` and ``timeout`` from ``approvals``; ``{}`` when unavailable."""
     def run():
@@ -198,3 +220,13 @@ def hermes_root():
         import hermes_cli
         return pathlib.Path(hermes_cli.__file__).resolve().parents[1]
     return _call(UNKNOWN, run)
+
+
+def pre_tool_call_plugins() -> list:
+    """Modules of the callbacks registered for ``pre_tool_call`` (any of them may ``modify``), for the
+    argument-mismatch record; ``['unknown']`` when unreadable."""
+    def run():
+        from hermes_cli.plugins import get_plugin_manager
+        callbacks = get_plugin_manager()._hooks.get('pre_tool_call', [])
+        return sorted({str(getattr(callback, '__module__', None) or 'unknown') for callback in callbacks})
+    return _call(['unknown'], run)

@@ -32,6 +32,8 @@ WRAPPER_OPTION_ARGS = {
 WRAPPER_POSITIONALS = {'timeout': 1}
 SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'busybox'}
 SUBST = '__HSA_SUBST__'
+UNREADABLE_WRAPPER = '__HSA_UNREADABLE_WRAPPER__'   # a wrapper option the gate does not read: unknown binary
+ENV_FLAGS = {'-i', '--ignore-environment', '-0', '--null', '-v', '--debug', '-'}
 HEREDOC = '__HSA_HEREDOC_{}__'
 _SUBSTITUTION = re.compile(r'\$\(|`|<\(|>\(')
 _BODY_SUBSTITUTION = re.compile(r'\$\(|`')
@@ -272,7 +274,16 @@ def _peel(argv: list) -> list:
         if head == 'env':
             rest = argv[1:]
             while rest and (rest[0].startswith('-') or '=' in rest[0]):
-                rest = rest[2:] if rest[0] in ('-u', '--unset', '-C', '--chdir', '-S') else rest[1:]
+                word = rest[0]
+                if word == '--':
+                    rest = rest[1:]
+                    break
+                if word in ENV_FLAGS or (not word.startswith('-') and '=' in word) or word.startswith('--unset='):
+                    rest = rest[1:]
+                elif word in ('-u', '--unset'):
+                    rest = rest[2:]
+                else:   # -S/--split-string carry a whole command; -C changes directory; others unread
+                    return [UNREADABLE_WRAPPER]
             argv = rest
             continue
         if head in WRAPPERS or head == 'xargs':

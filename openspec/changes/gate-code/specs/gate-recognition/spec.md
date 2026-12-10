@@ -86,6 +86,13 @@ A tool, or an argument shape of a known tool, that has no recognizer SHALL be `u
 - **WHEN** the agent calls `mcp__newserver__do_thing`
 - **THEN** the call is `unclear` with effects `unknown`
 
+### Requirement: Routine means a recognized argument shape
+A shell program SHALL be routine only in an argument shape the gate recognizes (known options and operands). An unknown or abbreviated option SHALL make the call `unclear`.
+
+#### Scenario: Read-only program with an unknown option
+- **WHEN** the agent runs `nvidia-smi -r`
+- **THEN** the call is `unclear`, not routine
+
 ### Requirement: Wrapped calls are judged as the underlying tool
 A call that reaches the gate wrapped SHALL be judged as the tool it wraps: a tool-search `tool_call` that still carries its wrapper (parked MCP tools) SHALL be unwrapped by the gate, and each connector-batch entry SHALL be judged on its own. A wrapper the gate cannot unwrap SHALL be `unclear` with effects `unknown`.
 

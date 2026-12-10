@@ -112,7 +112,8 @@ def combine(tool: str, parts: list[Facts], action: str = '') -> Facts:
     classes = {part.classified().cls for part in parts}
     facts = Facts(tool=tool, effects=tuple(dict.fromkeys(effects)), unknown=tuple(dict.fromkeys(unknown)),
                   signals=tuple(dict.fromkeys(signals)), content_digests=tuple(dict.fromkeys(digests)),
-                  action=action or '; '.join(part.action for part in parts if part.action), recognized=recognized)
+                  action=action or '; '.join(part.action for part in parts if part.action), recognized=recognized,
+                  details=_merge_details(parts))
     if UNCLEAR in classes:
         return replace(facts, cls=UNCLEAR)
     return replace(facts, cls=classify(facts))
@@ -135,10 +136,33 @@ def digest(value) -> str:
 
 
 def effect_digest(facts: Facts, arguments) -> str:
-    """What a ``once`` grant matches: the resolved effects plus content digests; for a call with
-    unknown effects, the exact arguments too (gate-authority, Grant levels)."""
-    body = {'tool': facts.tool, 'effects': sorted(effect.key() for effect in facts.effects),
-            'content': sorted(facts.content_digests)}
-    if facts.unknown:
-        body['arguments'] = digest(arguments)
+    """What a ``once`` grant matches: the exact arguments and every resolved fact (effects in order,
+    unknowns, content digests and details such as delete counts). A single-use approval covers only
+    the call the owner saw, unchanged (gate-authority, Grant levels)."""
+    body = {'tool': facts.tool, 'arguments': digest(arguments), 'effects': [effect.key() for effect in facts.effects],
+            'unknown': list(facts.unknown), 'content': list(facts.content_digests), 'details': digest(facts.details)}
     return digest(body)
+
+
+def _merge_details(parts) -> dict:
+    """Details of a compound call. Lists are joined, flags or-ed, mappings merged; a delete count seen
+    twice keeps the larger, and an uncountable one (-1) stays uncountable."""
+    merged = {}
+    for part in parts:
+        for key, value in (part.details or {}).items():
+            if isinstance(value, list):
+                merged.setdefault(key, []).extend(value)
+            elif isinstance(value, bool):
+                merged[key] = merged.get(key, False) or value
+            elif isinstance(value, dict):
+                target = merged.setdefault(key, {})
+                for name, item in value.items():
+                    if key == 'delete_counts' and name in target:
+                        old, new = target[name], item
+                        uncountable = old[0] < 0 or new[0] < 0
+                        target[name] = [-1, -1] if uncountable else [max(old[0], new[0]), max(old[1], new[1])]
+                    else:
+                        target.setdefault(name, item)
+            else:
+                merged.setdefault(key, value)
+    return merged

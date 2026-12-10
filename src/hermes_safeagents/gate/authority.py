@@ -24,7 +24,10 @@ def is_owner_arrival(arrival: dict, owners: frozenset) -> bool:
         return False
     if arrival.get('channel') == LOCAL:
         return True
-    return arrival.get('channel') == 'gateway' and str(arrival.get('sender') or '') in owners and bool(arrival.get('sender'))
+    # A gateway sender matched by text and time is a correlation, not an authenticated binding: it is
+    # kept for observation and authorizes nothing until Hermes binds the sender to the stored row.
+    return arrival.get('channel') == 'gateway' and arrival.get('sender_basis') == 'authenticated' and \
+        bool(arrival.get('sender')) and str(arrival.get('sender')) in owners
 
 
 def owner_messages(evidence: dict, owners: frozenset) -> list:
@@ -78,9 +81,10 @@ def _exact(entry: dict, effect: F.Effect) -> bool:
 
 
 def _file_count(facts: F.Facts, effect: F.Effect) -> int:
-    """Files a ``file.delete`` would remove now; -1 when they could not be counted."""
-    count = (facts.details.get('delete_counts') or {}).get(effect.target, [1])[0]
-    return count if isinstance(count, int) else -1
+    """Files a ``file.delete`` would remove now; -1 when they were not or could not be counted."""
+    entry = (facts.details.get('delete_counts') or {}).get(effect.target)
+    count = entry[0] if isinstance(entry, (list, tuple)) and entry else None
+    return count if isinstance(count, int) and not isinstance(count, bool) else -1
 
 
 def _within_limit(entry: dict, facts: F.Facts, effect: F.Effect) -> bool:
@@ -116,14 +120,27 @@ class Coverage:
 # the code; ``delegate`` a slot, not the task; ``host.change`` a program such as sudo; process input,
 # whatever is sent; cron changes, the job, not its new definition): only a ``once`` grant for the
 # identical call covers them, never a session grant or rule.
+# ``net.send`` names a host, so a standing grant would cover any data to it (endpoint-scoped grants are a
+# later, narrower form); skills are persistent instructions; memory rewrites and deletes change what the
+# agent will believe. Memory additions may take a standing grant.
 NO_STANDING_GRANT = frozenset({'code.exec', 'delegate', 'host.change', 'process.input', 'process.control',
-                               'cron.change'})
+                               'cron.change', 'net.send', 'skill.write', 'skill.delete', 'memory.delete'})
+MEMORY_ADDITIONS = frozenset({'add', 'append', 'create'})
+
+
+def _standing_ok(facts: F.Facts, effect: F.Effect) -> bool:
+    if effect.operation in NO_STANDING_GRANT:
+        return False
+    if effect.operation == 'memory.write':
+        actions = facts.details.get('actions') or ['']
+        return all(action in MEMORY_ADDITIONS for action in actions)
+    return True
 
 
 def allows_standing_grant(facts: F.Facts) -> bool:
     """Whether the owner may be offered a session grant or ``always`` rule for this call."""
     return facts.recognized and not facts.unknown and facts.cls != F.UNCLEAR and \
-        not any(effect.operation in NO_STANDING_GRANT for effect in facts.effects)
+        all(_standing_ok(facts, effect) for effect in facts.effects)
 
 
 def covering(facts: F.Facts, scope: Scope, rules: dict, grants: list, call_digest: str) -> Coverage:
@@ -137,7 +154,7 @@ def covering(facts: F.Facts, scope: Scope, rules: dict, grants: list, call_diges
     if facts.unknown or not facts.recognized or facts.cls == F.UNCLEAR:
         return Coverage(False)
     needed = facts.consequential_effects
-    if any(effect.operation in NO_STANDING_GRANT for effect in needed):
+    if not all(_standing_ok(facts, effect) for effect in needed):
         return Coverage(False)
     if not needed:
         return Coverage(False)
@@ -175,6 +192,46 @@ def once_grant(scope: Scope, call_digest: str, grant_id: str, created: float, ac
 
 def always_rule(effect: F.Effect, facts: F.Facts | None = None) -> dict:
     return {'operation': effect.operation, 'target': effect.target, **_limit(facts, effect)}
+
+
+# --- who would answer a prompt ----------------------------------------------------------------
+
+LOCAL_SURFACES = frozenset({'', 'cli', 'tui', 'desktop', 'local'})
+
+
+def prompt_reach(context: dict, owners: frozenset, drifted: bool = False) -> tuple[bool, str]:
+    """``(can prompt, why not)``: a gate prompt is sent only where Hermes will ask a person and only the
+    owner can answer (gate-decisions; inventory sections 9 and 13). Pure: ``context`` comes from
+    ``bridge.prompt_context``."""
+    if drifted:
+        return False, "Hermes's approval code changed since the inventory"
+    if not context.get('will_ask'):
+        return False, 'Hermes would not ask anyone here (yolo, approvals off, unattended, cron or a fork)'
+    platform = str(context.get('platform') or '')
+    if context.get('is_gateway'):
+        return _gateway_reach(context, owners)
+    if platform in LOCAL_SURFACES and (context.get('is_cli') or platform in ('tui', 'desktop')):
+        return True, ''
+    return False, f'no owner-only approval surface here ({platform or "unknown surface"})'
+
+
+def _gateway_reach(context: dict, owners: frozenset) -> tuple[bool, str]:
+    approvers = context.get('approvers')
+    if not owners:
+        return False, 'no owner ids are configured for gateway chats'
+    if not isinstance(approvers, list) or any(str(a) == '*' for a in approvers):
+        return False, 'anyone admitted to this chat may answer (approvals.approvers is not a list of owners)'
+    if not all(str(a) in owners for a in approvers):
+        return False, 'approvals.approvers names someone who is not an owner'
+    admins = context.get('admins')
+    if admins is None:
+        return False, "this chat's admin list cannot be read"
+    if not all(str(a) in owners for a in admins):
+        return False, "this chat's admins include someone who is not an owner"
+    requester = str(context.get('requester') or '')
+    if context.get('approvers_only') or not requester or requester in owners:
+        return True, ''
+    return False, 'someone who is not an owner started this turn and may answer'
 
 
 # --- autonomous runs ---------------------------------------------------------------------------

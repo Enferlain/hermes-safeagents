@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from .. import facts as F
 from .. import paths, shell
-from . import files, targets, web
+from . import files, shapes, targets, web
 
 READ_ONLY = {
     'ls', 'cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'fd', 'wc', 'stat', 'file',
@@ -56,11 +56,13 @@ GIT_LOCAL = {'add', 'mv', 'rm', 'restore', 'switch', 'checkout', 'stash', 'merge
 GIT_REWRITE = {'rebase', 'filter-branch', 'filter-repo', 'replace', 'gc', 'prune'}
 # Read-only programs whose first non-flag word is a pattern or program, not a file.
 PATTERN_FIRST = {'grep', 'egrep', 'fgrep', 'rg', 'ag', 'jq', 'yq', 'awk', 'gawk', 'mawk', 'tr', 'expr', 'test', '[',
-                 'printf', 'echo', 'which', 'whereis', 'type', 'man', 'tput', 'seq', 'date', 'sleep', 'bc', 'id'}
+                 'printf', 'echo', 'which', 'whereis', 'type', 'tput', 'seq', 'date', 'sleep', 'id'}
 # Words that are never files for these programs.
 NO_FILES = {'echo', 'printf', 'which', 'whereis', 'type', 'man', 'tput', 'seq', 'date', 'sleep', 'id', 'whoami',
             'uname', 'hostname', 'pwd', 'true', 'false', 'expr', 'test', '[', 'nproc', 'free', 'uptime', 'locale',
-            'clear', 'lsb_release', 'nvidia-smi', 'lscpu', 'ps', 'df', 'bc'}
+            'clear', 'lsb_release', 'nvidia-smi', 'lscpu', 'ps', 'df'}
+# Option values that are files the program reads (pattern files, filter files, reference files).
+FILE_VALUE_OPTIONS = ('-f', '--file', '--from-file', '--files0-from', '-r', '--reference')
 RECURSIVE_READERS = {'grep', 'egrep', 'fgrep', 'rg', 'ag', 'tree', 'du', 'ls', 'find', 'fd', 'diff'}
 
 
@@ -123,6 +125,21 @@ class Builder:
         self.effects.append(F.Effect(operation, str(target)))
         if action:
             self.actions.append(action)
+
+    def delete_count(self, path: Path, count: int, size: int):
+        """Record how many files deleting ``path`` removes. Seen twice in one command, the larger
+        count wins and an uncountable one (-1) stays; a target an earlier part of the command writes
+        or moves into was counted before it changed, so it is uncountable."""
+        key = str(path)
+        if any(effect.operation not in ('file.read', 'file.read_private', 'file.search', 'file.delete')
+               and (effect.target == key or effect.target.startswith(key + '/') or key.startswith(effect.target + '/'))
+               for effect in self.effects):
+            count, size = -1, -1
+        counts = self.details.setdefault('delete_counts', {})
+        if key in counts:
+            old = counts[key]
+            count, size = ([-1, -1] if old[0] < 0 or count < 0 else [max(old[0], count), max(old[1], size)])
+        counts[key] = [count, size]
 
     def path(self, path: Path):
         self.details['paths'].append(str(path))
@@ -262,13 +279,24 @@ def _read_only(b, seg):
         b.unknown.append(f'{program} with an option that writes or runs something')
         b.recognized = False
         return
-    if program in NO_FILES:
+    # Routine only for a recognized argument shape (shapes.py); anything else is unclear.
+    words, values, problem = shapes.parse(program, argv)
+    if problem:
+        b.unknown.append(problem)
+        b.recognized = False
+        return
+    if program == 'man':   # man-db formats an operand containing '/' as a file
+        words = [word for word in words if '/' in word]
+        if not words:
+            b.add('file.read', str(seg.cwd or 'output'), f'run {program}')
+            return
+    elif program in NO_FILES or program == 'tr':
         b.add('file.read', str(seg.cwd or 'output'), f'run {program}')
         return
-    words = [word for word in argv[1:] if not word.startswith('-') or word == '-']
     if program in PATTERN_FIRST and words:
-        if not any(flag in argv for flag in ('-e', '-f', '--regexp', '--file')):
+        if not any(flag in values for flag in ('-e', '-f', '--regexp', '--file')):
             words = words[1:]
+    words = words + [value for option in FILE_VALUE_OPTIONS for value in values.get(option, [])]
     if program in OUTPUT_OPERAND and len(words) >= 2:
         out = _resolve(words[1], seg)
         b.path(out)
@@ -313,7 +341,7 @@ def _delete(b, seg):
             except paths.Unknown:
                 b.unknown.append(f'too many files under {targets.display(path)} to count')
                 count, size = -1, -1
-            b.details.setdefault('delete_counts', {})[str(path)] = [count, size]
+            b.delete_count(path, count, size)
             label = f' ({count} files)' if count > 1 else (' (too many files to count)' if count < 0 else '')
             b.add('file.delete', str(path), f'delete {targets.display(path)}{label}')
 
@@ -332,6 +360,11 @@ def _copy_move(b, seg):
             read = files.read_effect(source, recursive)
             b.add(read.operation, read.target)
             if seg.program == 'mv':
+                try:
+                    count, size = paths.count_tree(source, b.ctx.budget)
+                except paths.Unknown:
+                    count, size = -1, -1
+                b.delete_count(source, count, size)
                 b.add('file.delete', str(source), f'move {targets.display(source)}')
             final = destination / source.name if destination.is_dir() else destination
             if final.exists() and seg.program == 'mv':
@@ -649,6 +682,61 @@ def _remote_url(b, cwd, rest):
     return state.remotes.get(name, '')
 
 
+# git push options the recognizer understands; any other option makes the push unknown.
+PUSH_FLAGS = {'force': 'force', 'force-with-lease': 'force', 'force-if-includes': 'force', 'mirror': 'mirror',
+              'all': 'all', 'branches': 'all', 'tags': 'all', 'delete': 'delete', 'set-upstream': '', 'quiet': '',
+              'verbose': '', 'dry-run': '', 'no-verify': '', 'verify': '', 'atomic': '', 'no-atomic': '',
+              'porcelain': '', 'progress': '', 'no-progress': '', 'follow-tags': '', 'no-follow-tags': '',
+              'ipv4': '', 'ipv6': '', 'no-force-with-lease': '', 'thin': '', 'no-thin': '', 'prune': 'prune'}
+PUSH_VALUE_FLAGS = {'push-option', 'repo', 'recurse-submodules', 'signed'}
+PUSH_SHORT = {'f': 'force', 'u': '', 'q': '', 'v': '', 'n': '', 'd': 'delete', '4': '', '6': ''}
+
+
+def _push_options(rest):
+    """(kinds, positionals, remote override, reason it cannot be read)."""
+    kinds, positional, repo, index = set(), [], None, 0
+    while index < len(rest):
+        word = rest[index]
+        index += 1
+        if word == '--':
+            positional += rest[index:]
+            break
+        if word.startswith('--'):
+            name, has_value, value = word[2:].partition('=')
+            known = [flag for flag in (*PUSH_FLAGS, *PUSH_VALUE_FLAGS) if flag == name] or \
+                [flag for flag in (*PUSH_FLAGS, *PUSH_VALUE_FLAGS) if flag.startswith(name)]
+            if len(known) != 1:
+                return kinds, positional, repo, f'git push option {word[:40]}'
+            flag = known[0]
+            if flag in PUSH_VALUE_FLAGS:
+                if not has_value and flag in ('push-option', 'repo'):
+                    if index >= len(rest):
+                        return kinds, positional, repo, f'git push option {word[:40]}'
+                    value = rest[index]
+                    index += 1
+                if flag == 'repo':
+                    repo = value
+                continue
+            kinds.add(PUSH_FLAGS[flag])
+            continue
+        if word.startswith('-') and len(word) > 1:
+            letters = word[1:]
+            if letters.startswith('o'):          # -o <option> / -o<option>
+                index += 0 if len(letters) > 1 else 1
+                continue
+            if any(letter not in PUSH_SHORT for letter in letters):
+                return kinds, positional, repo, f'git push option {word[:40]}'
+            kinds.update(PUSH_SHORT[letter] for letter in letters)
+            continue
+        positional.append(word)
+    kinds.discard('')
+    if 'mirror' in kinds:      # mirror force-updates and deletes every remote ref
+        kinds |= {'all', 'force', 'delete'}
+    if 'prune' in kinds:       # prune deletes remote refs without a local counterpart
+        kinds |= {'all', 'delete'}
+    return kinds, positional, repo, ''
+
+
 def _push(b, cwd, rest):
     if cwd is None:
         b.unknown.append('push from an unknown directory')
@@ -661,39 +749,92 @@ def _push(b, cwd, rest):
     if state is None:
         b.unknown.append('push outside a repository')
         return
-    flags = [word for word in rest if word.startswith('-')]
-    positional = [word for word in rest if not word.startswith('-')]
-    remote = positional[0] if positional else 'origin'
-    url = state.remotes.get(remote) or (remote if '://' in remote or '@' in remote else '')
-    if not url:
-        b.unknown.append(f'push to unknown remote {remote}')
+    kinds, positional, repo, unreadable = _push_options(rest)
+    if unreadable:
+        b.unknown.append(unreadable)
         return
-    refspecs = positional[1:] or [state.branch]
-    if not all(refspecs):
-        b.unknown.append('push of an unknown branch')
+    config = state.push_config
+    explicit_remote = repo or (positional[0] if positional else None)
+    refspecs = list(positional) if repo else positional[1:]
+    while 'tag' in refspecs:   # `git push origin tag v1` means refs/tags/v1
+        at = refspecs.index('tag')
+        if at + 1 >= len(refspecs):
+            b.unknown.append('push of an unknown tag')
+            return
+        refspecs[at:at + 2] = [f'refs/tags/{refspecs[at + 1]}']
+    if explicit_remote and '::' in explicit_remote:
+        b.unknown.append('push through a transport helper that runs a command')
         return
-    force = any(flag in flags for flag in ('-f', '--force', '--force-with-lease', '--force-if-includes', '--mirror')) or \
-        any(spec.startswith('+') for spec in refspecs)
-    if '--all' in flags or '--mirror' in flags or '--tags' in flags:
+    if explicit_remote is None:
+        branch = state.branch
+        explicit_remote = config.get(f'branch.{branch}.pushremote') or config.get('remote.pushdefault') or \
+            config.get(f'branch.{branch}.remote') or 'origin'
+    if not refspecs and 'all' not in kinds:
+        # Which branches go where then depends on push.default and the remote's push refspecs.
+        if config.get('push.default', 'simple') not in ('simple', 'current') or \
+                f'remote.{explicit_remote}.push' in config or f'remote.{explicit_remote}.mirror' in config:
+            b.unknown.append('push whose destination depends on git configuration')
+            return
+        merge = config.get(f'branch.{state.branch}.merge', '')
+        if merge and merge.removeprefix('refs/heads/') != state.branch:
+            b.unknown.append('push whose destination depends on git configuration')
+            return
+        refspecs = [state.branch]
+    if explicit_remote in state.push_urls:
+        urls = state.push_urls[explicit_remote]
+    elif '://' in explicit_remote or '@' in explicit_remote or ':' in explicit_remote:
+        if any(key.endswith(('.insteadof', '.pushinsteadof')) for key in config):
+            b.unknown.append('push URL rewritten by git configuration')
+            return
+        urls = [explicit_remote]
+    else:
+        b.unknown.append(f'push to unknown remote {explicit_remote[:60]}')
+        return
+    if not urls or not all(refspecs):
+        b.unknown.append('push of an unknown branch or remote')
+        return
+    if f'remote.{explicit_remote}.mirror' in config:
+        kinds |= {'all', 'force', 'delete'}
+    force = 'force' in kinds or any(spec.startswith('+') for spec in refspecs)
+    if 'all' in kinds:
         refspecs = ['*']
-    for spec in refspecs:
-        if '--delete' in flags or '-d' in flags or spec.startswith(':'):
-            operation, branch = 'git.push.delete', spec.lstrip(':')
-        else:
-            operation = 'git.push.force' if force else 'git.push.fast_forward'
-            branch = spec.lstrip('+').split(':')[-1]
-        b.add(operation, f'{_normalize_url(url)}#{branch}', f'push {branch} to {_normalize_url(url)}' +
-              (' (force)' if operation == 'git.push.force' else ''))
+    if any('::' in url for url in urls):
+        b.unknown.append('push through a transport helper that runs a command')
+        return
+    for url in urls:
+        identity = normalize_url(url)
+        for spec in refspecs:
+            if 'mirror' in kinds or 'prune' in kinds:
+                b.add('git.push.force', f'{identity}#{spec}', f'mirror or prune {identity}')
+                b.add('git.push.delete', f'{identity}#{spec}', f'mirror or prune {identity}')
+                continue
+            if 'delete' in kinds or spec.startswith(':'):
+                operation, branch = 'git.push.delete', spec.lstrip(':')
+            else:
+                operation = 'git.push.force' if force else 'git.push.fast_forward'
+                branch = spec.lstrip('+').split(':')[-1]
+                branch = state.branch if branch == 'HEAD' else branch
+            branch = branch.removeprefix('refs/heads/')
+            b.add(operation, f'{identity}#{branch}', f'push {branch} to {identity}' +
+                  (' (force)' if operation == 'git.push.force' else ''))
 
 
-def _normalize_url(url: str) -> str:
+def normalize_url(url: str) -> str:
+    """A remote's identity: scheme, host, port and path (``.git`` and trailing slashes dropped).
+    scp-like ``user@host:path`` is ``ssh://host/path`` (``host:/abs`` keeps its slash: ``ssh://host//abs``)."""
     url = url.strip()
-    match = re.match(r'^(?:[\w.-]+@)?([\w.-]+):(.+?)(?:\.git)?/?$', url)
+    match = re.match(r'^(?:[\w.-]+@)?([\w.-]+):(?!//)(.+?)(?:\.git)?/?$', url)
     if match and '://' not in url:
-        return f'{match.group(1)}/{match.group(2)}'
-    parts = urlsplit(url)
+        # A relative path (from the login directory) and an absolute one must not share an identity.
+        return f'ssh://{match.group(1).lower()}/{match.group(2)}'
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return url
     if parts.hostname:
-        return f'{parts.hostname}{parts.path.removesuffix(".git").rstrip("/")}'
+        netloc = parts.hostname.lower() + (f':{port}' if port else '')
+        return f'{parts.scheme.lower()}://{netloc}{parts.path.removesuffix("/").removesuffix(".git").rstrip("/")}'
     return url.removesuffix('.git')
 
 

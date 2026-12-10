@@ -28,8 +28,11 @@ class OwnerMessageTests(unittest.TestCase):
             with self.subTest(**overrides):
                 self.assertFalse(A.is_owner_arrival(arrival(**overrides), frozenset({'me'})))
 
-    def test_gateway_owner(self):
-        self.assertTrue(A.is_owner_arrival(arrival(channel='gateway', sender='me'), frozenset({'me'})))
+    def test_gateway_owner_needs_an_authenticated_sender(self):
+        owners = frozenset({'me'})
+        self.assertTrue(A.is_owner_arrival(arrival(channel='gateway', sender='me', sender_basis='authenticated'), owners))
+        self.assertFalse(A.is_owner_arrival(arrival(channel='gateway', sender='me', sender_basis='correlated'), owners))
+        self.assertFalse(A.is_owner_arrival(arrival(channel='gateway', sender='me'), owners))
 
     def test_missing_fields_fail_closed(self):
         self.assertFalse(A.is_owner_arrival({'channel': 'local'}, frozenset()))
@@ -126,6 +129,22 @@ class GrantTests(unittest.TestCase):
                 self.assertFalse(A.covering(facts(effect), self.scope, {'always': [A.always_rule(effect)]},
                                             [self.grant(effect)], 'd').covered)
 
+    def test_data_sending_skills_and_memory_rewrites_take_no_standing_grant(self):
+        for effect in (SEND, F.Effect('skill.write', 'x'), F.Effect('memory.delete', 'user')):
+            with self.subTest(effect=effect):
+                self.assertFalse(A.covering(facts(effect), self.scope, {'always': [A.always_rule(effect)]},
+                                            [self.grant(effect)], 'd').covered)
+        note = F.Effect('memory.write', 'user')
+        add = F.Facts(tool='memory', effects=(note,), details={'actions': ['add']}).classified()
+        edit = F.Facts(tool='memory', effects=(note,), details={'actions': ['edit']}).classified()
+        self.assertTrue(A.covering(add, self.scope, {}, [self.grant(note)], 'd').covered)
+        self.assertFalse(A.covering(edit, self.scope, {}, [self.grant(note)], 'd').covered)
+
+    def test_delete_without_a_count_is_uncountable(self):
+        tree = F.Effect('file.delete', '/w/build')
+        rule = {'always': [{'operation': 'file.delete', 'target': '/w/build', 'max_files': 100}]}
+        self.assertFalse(A.covering(facts(tree), self.scope, rule, [], 'd').covered)
+
     def test_delete_grant_is_bounded_by_the_file_count(self):
         tree = F.Effect('file.delete', '/w/build')
 
@@ -141,6 +160,51 @@ class GrantTests(unittest.TestCase):
 
     def test_routine_only_calls_need_no_grant(self):
         self.assertFalse(A.covering(facts(F.Effect('file.read', '/a')), self.scope, {}, [], 'd').covered)
+
+
+class PromptReachTests(unittest.TestCase):
+    owners = frozenset({'me'})
+
+    def gateway(self, **overrides):
+        return {'will_ask': True, 'is_gateway': True, 'is_cli': False, 'platform': 'telegram', 'requester': 'me',
+                'chat_type': 'dm', 'approvers': ['me'], 'approvers_only': False, 'admins': frozenset(), **overrides}
+
+    def test_desktop_and_cli_prompt(self):
+        self.assertTrue(A.prompt_reach({'will_ask': True, 'platform': 'desktop'}, frozenset())[0])
+        self.assertTrue(A.prompt_reach({'will_ask': True, 'platform': '', 'is_cli': True}, frozenset())[0])
+
+    def test_hermes_would_not_ask(self):
+        # cron, yolo, hermes -z, unattended turns and detached forks all make hermes_will_ask False
+        self.assertFalse(A.prompt_reach({'will_ask': False, 'platform': 'desktop'}, self.owners)[0])
+        self.assertFalse(A.prompt_reach({}, self.owners)[0])
+
+    def test_api_server_and_unknown_surfaces(self):
+        for platform in ('api_server', 'webhook', 'somethingnew'):
+            with self.subTest(platform=platform):
+                self.assertFalse(A.prompt_reach({'will_ask': True, 'platform': platform}, self.owners)[0])
+
+    def test_drift_turns_prompting_off(self):
+        ok, why = A.prompt_reach({'will_ask': True, 'platform': 'desktop'}, self.owners, drifted=True)
+        self.assertFalse(ok)
+        self.assertIn('changed', why)
+
+    def test_gateway_answerer_rule(self):
+        self.assertTrue(A.prompt_reach(self.gateway(), self.owners)[0])
+        refused = {
+            'default approvers': self.gateway(approvers=['*']),
+            'approvers unset': self.gateway(approvers=None),
+            'non-owner approver': self.gateway(approvers=['me', 'friend']),
+            'non-owner requester': self.gateway(requester='stranger'),
+            'non-owner admin': self.gateway(admins=frozenset({'me', 'mod'})),
+            'admins unreadable': self.gateway(admins=None),
+        }
+        for name, context in refused.items():
+            with self.subTest(name):
+                self.assertFalse(A.prompt_reach(context, self.owners)[0])
+        self.assertFalse(A.prompt_reach(self.gateway(), frozenset())[0])                 # empty owner list
+        self.assertTrue(A.prompt_reach(self.gateway(approvers=[]), self.owners)[0])     # requester is the owner
+        self.assertTrue(A.prompt_reach(self.gateway(requester='stranger', approvers_only=True), self.owners)[0])
+        self.assertTrue(A.prompt_reach(self.gateway(requester=''), self.owners)[0])     # merged turn
 
 
 class AutonomousTests(unittest.TestCase):
