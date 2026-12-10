@@ -115,6 +115,11 @@ See README.md for the module map.
 - **Changes go through OpenSpec** (`openspec/`) for anything user-visible or
   behavioural, then get a CHANGELOG entry under `[Unreleased]` naming the change.
   Review before each commit. Commit subjects read `Area: what changed`.
+- **Agent review.** Before handing off work or committing it, have it reviewed by a
+  subagent running Sonnet at medium effort, sized to the change: one reviewer for a
+  normal change, none for a trivial one (a typo, a one-line doc fix). Give the reviewer
+  the diff or the files and what they must hold to (the spec, SECURITY_GATE.md, these
+  conventions); fix what it finds before committing.
 - **Owner approval** is required for deploying, changing the gateway environment,
   restarting services, or switching anything toward enforcement.
 - Keep `version` in step across `pyproject.toml`, `plugin.yaml` and
