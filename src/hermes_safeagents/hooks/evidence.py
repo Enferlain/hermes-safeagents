@@ -276,6 +276,12 @@ def _content_text(message, cap=SCAN_CHARS):
 
 
 def _hermes_classifier():
+    """Hermes's strong genuine-inbound-message test; the weaker turn test only if it is missing."""
+    try:
+        from agent.conversation_compression import _is_real_user_message
+        return _is_real_user_message
+    except Exception:
+        pass
     try:
         from session_rules.turns import _is_real_user_turn
         return _is_real_user_turn
@@ -417,9 +423,35 @@ def _safe(method):
     return wrapper
 
 
+LOCAL_PLATFORMS = frozenset({'cli', 'tui', 'desktop', 'local'})  # a missing platform is 'unknown', never local
+ARRIVALS_PER_CHAT = 4096   # row keys remembered per chat
+LEDGER_PER_CHAT = 200      # restriction entries kept per chat
+PROCESSED_PER_SESSION = 64 # recent request ids processed per session
+ADMISSIONS = 512           # gateway admissions remembered for sender matching
+ADMISSION_WINDOW = 600.0   # seconds between a gateway admission and the history row it matches
+EVICTED_CHATS = 4096       # keys of evicted chats that held restrictions (their ledger is then unknown)
+HCOM_BATCH = re.compile(r'^\s*<hcom>.*</hcom>\s*$', re.S)
+
+
+def _row_key(message):
+    row_id = _scalar(message.get('_row_id')) if isinstance(message, dict) else None
+    if row_id is not None:
+        return f'row:{row_id}'
+    return 'sha:' + _sha(f"{message.get('timestamp')}|{_content_text(message)}")
+
+
 class EvidenceCollector:
-    def __init__(self, telemetry, classifier=None, prompts=None):
+    def __init__(self, telemetry, classifier=None, prompts=None, injection_plugins=None):
         self.telemetry = telemetry
+        self.started = time.time()
+        # Callable returning plugins allowed to inject messages; unknown means every arrival is unverified.
+        self._injection_plugins = injection_plugins or (lambda: frozenset({'unknown'}))
+        self._conversations = collections.OrderedDict()  # session id -> conversation id (from pre_tool_call)
+        self._chats = collections.OrderedDict()          # chat key -> arrivals, ledger, processed request ids
+        # (platform, text sha) -> [(sender id, admitted at)]. pre_api_request carries no gateway chat id, so a
+        # match also needs the time window, is consumed, and two different senders in the window mean no sender.
+        self._admissions = collections.OrderedDict()
+        self._evicted_restricted = collections.OrderedDict()  # chat key -> True
         self._classifier = classifier
         self._prompts = prompts  # {name: text}; None loads Hermes's constants on first use
         self._prompts_retry = 0.0
@@ -507,7 +539,10 @@ class EvidenceCollector:
         return bool(self._classifier(message))
 
     def _basis(self):
-        return 'display_kind_null_not_synthetic' if self._classifier is fallback_is_real_user else 'hermes_real_user_turn'
+        if self._classifier is fallback_is_real_user:
+            return 'display_kind_null_not_synthetic'
+        return 'hermes_real_user_message' if getattr(self._classifier, '__name__', '') == '_is_real_user_message' \
+            else 'hermes_real_user_turn'
 
     def _harness_prompt(self, user_message):
         """Name of the pinned review prompt that ``user_message`` starts with, else None."""
@@ -592,20 +627,172 @@ class EvidenceCollector:
         # pasted-prompt check, with hashes so the turn's own message can be excluded.
         user_role = [m for m in history if isinstance(m, dict) and m.get('role') == 'user']
         return (rows, redactions, {_sha(_content_text(m)) for m in real}, dropped, selection,
-                [(_content_text(m, 256).lstrip(), _sha(_content_text(m))) for m in user_role])
+                [(_content_text(m, 256).lstrip(), _sha(_content_text(m))) for m in user_role], real)
+
+    # -- authority evidence for the gate (all under _views_lock) ----------------------------------------
+
+    def _chat_key(self, session_id):
+        if session_id in self._conversations:
+            return self._conversations[session_id]
+        chain = self._ancestors(session_id)
+        return chain[-1] if chain else session_id
+
+    @staticmethod
+    def _new_chat():
+        return {'arrivals': collections.OrderedDict(), 'ledger': [], 'processed': {}, 'last_request': None,
+                'ledger_truncated': False}
+
+    def _chat(self, key):
+        chat = self._chats.pop(key, None)
+        if chat is None:
+            chat = self._new_chat()
+            chat['ledger_truncated'] = self._evicted_restricted.pop(key, False)
+        self._chats[key] = chat
+        while len(self._chats) > SESSION_VIEWS:
+            victim, evicted = self._chats.popitem(last=False)
+            if evicted['ledger'] or evicted['ledger_truncated']:  # forgetting a restriction must not lift it
+                self._bounded_put(self._evicted_restricted, victim, True, EVICTED_CHATS)
+        return chat
+
+    def _learn_conversation(self, session_id, conversation_id):
+        """Record the chat id and fold state kept under the session's earlier key into it."""
+        old = self._chat_key(session_id)
+        self._bounded_put(self._conversations, session_id, conversation_id, SESSION_VIEWS * 4)
+        if old == conversation_id:
+            return
+        source = self._chats.pop(old, None)
+        truncated = self._evicted_restricted.pop(old, False)
+        if source is None and not truncated:
+            return
+        target = self._chat(conversation_id)
+        target['ledger_truncated'] = target['ledger_truncated'] or truncated
+        if source is None:
+            return
+        for key, arrival in source['arrivals'].items():
+            if key not in target['arrivals']:
+                self._bounded_put(target['arrivals'], key, arrival, ARRIVALS_PER_CHAT)
+        seen = {entry.get('row_key') for entry in target['ledger']}
+        target['ledger'].extend(entry for entry in source['ledger'] if entry.get('row_key') not in seen)
+        self._trim_ledger(target)
+        target['ledger_truncated'] = target['ledger_truncated'] or source['ledger_truncated']
+        for sid, ids in source['processed'].items():
+            merged = target['processed'].setdefault(sid, collections.deque(maxlen=PROCESSED_PER_SESSION))
+            merged.extend(i for i in ids if i not in merged)
+        stamps = [t for t in (target['last_request'], source['last_request']) if t is not None]
+        target['last_request'] = max(stamps) if stamps else None
+
+    @staticmethod
+    def _trim_ledger(chat):
+        if len(chat['ledger']) > LEDGER_PER_CHAT:
+            del chat['ledger'][:-LEDGER_PER_CHAT]
+            chat['ledger_truncated'] = True
+
+    def _admitted_sender(self, platform, text, stamp):
+        """The gateway sender of a history row: the one admission of this text on this platform within the
+        window, consumed. ``None`` when there is none, the row has no time, or senders collide."""
+        entries = self._admissions.get((platform, _sha(text[:SCAN_CHARS])))
+        if not entries or stamp is None:
+            return None
+        near = [entry for entry in entries if abs(stamp - entry[1]) <= ADMISSION_WINDOW]
+        if not near or len({sender for sender, _ in near}) != 1:
+            return None
+        entries.remove(near[0])
+        return near[0][0]
+
+    def _observe_authority(self, session_id, api_request_id, real, initiated_by, platform):
+        """Arrival records and code-only ledger entries for new genuine rows; mark the request processed.
+        Synchronous and in memory, so the gate's freshness check never waits for the writer."""
+        try:
+            injectors = frozenset(self._injection_plugins() or ())
+        except Exception:
+            injectors = frozenset({'unknown'})
+        channel = 'local' if platform in LOCAL_PLATFORMS else ('gateway' if platform else 'unknown')
+        arrivals = []
+        with self._views_lock:
+            chat = self._chat(self._chat_key(session_id))
+            previous = chat['last_request']
+            for message in real:
+                key = _row_key(message)
+                if key in chat['arrivals']:
+                    continue
+                text = _content_text(message)
+                stamp = _epoch(message.get('timestamp'))
+                historical = stamp is None or stamp < self.started or (previous is not None and stamp <= previous)
+                injected = 'hcom' if HCOM_BATCH.match(text) else ('task' if initiated_by != 'user' else None)
+                sender = self._admitted_sender(platform, text, stamp) if channel == 'gateway' else None
+                arrival = {'row_key': key, 'timestamp': stamp, 'channel': channel, 'sender': sender,
+                           'historical': historical, 'unverified': bool(injectors), 'injected': injected}
+                self._bounded_put(chat['arrivals'], key, arrival, ARRIVALS_PER_CHAT)
+                arrivals.append(arrival)
+                if injected != 'task' and RESTRICT.search(text):
+                    chat['ledger'].append({'row_key': key, 'timestamp': stamp, 'state': 'pending', 'kind': 'restriction',
+                                           'historical': historical})
+                    self._trim_ledger(chat)
+            processed = chat['processed'].setdefault(session_id, collections.deque(maxlen=PROCESSED_PER_SESSION))
+            if api_request_id:
+                processed.append(api_request_id)
+            chat['last_request'] = time.time()
+        return arrivals
+
+    def _emit_arrivals(self, session_id, api_request_id, arrivals):
+        for arrival in arrivals:
+            self._emit('message_arrival', session_id=session_id, api_request_id=api_request_id,
+                       conversation_id=self._conversations.get(session_id), **{k: v for k, v in arrival.items()})
+
+    def is_own_line(self, session_id, task_id, conversation_id):
+        """Whether the call is on the chat's own line of work: the task is the session's own (or a
+        compaction continuation of it) and the session is the chat's root or an observed compaction
+        descendant of it. A delegated child has its own session but inherits the parent's conversation
+        id, so it is not; neither is a review fork (its own task id). Unknown ids are not."""
+        if not session_id or not task_id or not conversation_id:
+            return False
+        with self._views_lock:
+            chain = self._ancestors(session_id)
+        return (task_id == session_id or task_id in chain) and \
+            (session_id == conversation_id or conversation_id in chain)
+
+    def authority(self, session_id, conversation_id=None):
+        """A copy of the chat's arrival records, ledger and processed request ids, for the gate."""
+        with self._views_lock:
+            if session_id and conversation_id:   # never miss state kept under the session's earlier key
+                self._learn_conversation(session_id, conversation_id)
+            key = conversation_id or self._chat_key(session_id)
+            chat = self._chats.get(key)
+            if chat is None:
+                return {'chat': key, 'arrivals': [], 'ledger': [], 'processed': {},
+                        'ledger_truncated': key in self._evicted_restricted}
+            return {'chat': key, 'arrivals': [dict(a) for a in chat['arrivals'].values()],
+                    'ledger': [dict(e) for e in chat['ledger']],
+                    'processed': {sid: list(ids) for sid, ids in chat['processed'].items()},
+                    'ledger_truncated': chat['ledger_truncated']}
+
+    @_safe
+    def post_gateway_admission(self, **kw):
+        source = kw.get('source') if isinstance(kw.get('source'), dict) else {}
+        sender = _id(source.get('user_id'))
+        text = kw.get('text') if isinstance(kw.get('text'), str) else ''
+        platform = _id(kw.get('platform')) or ''
+        if sender and text and platform:
+            key = (platform, _sha(text[:SCAN_CHARS]))
+            now = time.time()
+            with self._views_lock:
+                entries = [entry for entry in self._admissions.get(key) or [] if now - entry[1] <= ADMISSION_WINDOW]
+                entries.append((sender, now))
+                self._bounded_put(self._admissions, key, entries[-16:], ADMISSIONS)
 
     @_safe
     def pre_api_request(self, **kw):
         gaps = ['approval_mode_unknown']
         session_id, task_id = _id(kw.get('session_id')), _id(kw.get('task_id'))
         api_request_id = _id(kw.get('api_request_id'))
-        rows, redactions, real_hashes, classified, selection, real_texts = [], 0, set(), True, {}, []
+        rows, redactions, real_hashes, classified, selection, real_texts, real = [], 0, set(), True, {}, [], []
+        arrivals = []
         history = kw.get('conversation_history')
         history = history if isinstance(history, (list, tuple)) else []
         if len(history) > HISTORY_WINDOW:
             gaps.append('history_window_truncated')
         try:
-            rows, redactions, real_hashes, dropped, selection, real_texts = self._select(history[-HISTORY_WINDOW:])
+            rows, redactions, real_hashes, dropped, selection, real_texts, real = self._select(history[-HISTORY_WINDOW:])
             if dropped:
                 gaps.append('field_dropped')
         except Exception:
@@ -648,12 +835,14 @@ class EvidenceCollector:
             with self._views_lock:
                 snapshots = self._view((session_id, task_id))['snapshots']
                 self._bounded_put(snapshots, api_request_id, snapshot, SNAPSHOTS_PER_TASK)
+            arrivals = self._observe_authority(session_id, api_request_id, real, initiated_by, _id(kw.get('platform')))
         projection = None
         try:
             projection = _sha(task_text({'messages': wire}))
         except Exception:
             gaps.append('projection_unavailable')
         self._emit('request_snapshot', session_id=session_id, task_id=task_id, turn_id=_id(kw.get('turn_id')),
+                   conversation_id=self._conversations.get(session_id),
                    api_request_id=api_request_id, platform=_id(kw.get('platform')),
                    initiated_by=initiated_by, harness_prompt=prompt, harness_prompt_rejected=rejected,
                    task_shape=task_shape(session_id, task_id), compaction_summary=compacted,
@@ -661,6 +850,7 @@ class EvidenceCollector:
                    history_messages=len(history), wire_messages=len(wire),
                    non_user_wire_text={'count': count, 'sha256': hashes, 'sha256_truncated': count > len(hashes)},
                    gaps=gaps)
+        self._emit_arrivals(session_id, api_request_id, arrivals)
 
     def _approval(self, kind, kw):
         command, c1, t1 = _clip(kw.get('command'))
@@ -793,6 +983,10 @@ class EvidenceCollector:
         except Exception:
             gaps.append('self_protection_unscanned')
         session_id, task_id, tool_call_id = _id(kw.get('session_id')), _id(kw.get('task_id')), _id(kw.get('tool_call_id'))
+        conversation_id = _id(kw.get('conversation_id'))
+        if session_id and conversation_id:
+            with self._views_lock:
+                self._learn_conversation(session_id, conversation_id)
         if tool_call_id and session_id and task_id:
             with self._views_lock:
                 previous = self._calls.get((session_id, tool_call_id))
@@ -800,14 +994,15 @@ class EvidenceCollector:
                 collided = bool(previous) and (previous[1] != task_id or previous[4])
                 self._bounded_put(self._calls, (session_id, tool_call_id),
                                   (session_id, task_id, digest, _id(kw.get('turn_id')), collided), TOOL_CALLS)
-        self._emit('tool_dispatch', tool=_id(kw.get('tool_name')), session_id=session_id,
+        self._emit('tool_dispatch', tool=_id(kw.get('tool_name')), session_id=session_id, conversation_id=conversation_id,
                    task_id=task_id, turn_id=_id(kw.get('turn_id')),
                    tool_call_id=tool_call_id, api_request_id=_id(kw.get('api_request_id')),
                    args_sha256=digest, args_hash_truncated=truncated, self_protection=self_protection, gaps=gaps)
 
 
 EVENTS = ('pre_api_request', 'pre_approval_request', 'post_approval_response', 'post_compaction',
-          'on_session_start', 'on_session_end', 'on_session_reset', 'on_session_open', 'pre_tool_call')
+          'on_session_start', 'on_session_end', 'on_session_reset', 'on_session_open', 'pre_tool_call',
+          'post_gateway_admission')
 
 
 def register_evidence(ctx, collector):

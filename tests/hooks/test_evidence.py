@@ -58,7 +58,8 @@ class CollectorTests(Base):
         self.assertEqual(row['user_rows'][0]['row_id'], 7)
         self.assertIn('approval_mode_unknown', row['gaps'])
         self.collector.pre_api_request(session_id='s1', task_id='s1', conversation_history=[], request_messages=[])
-        self.assertEqual(self.rows()[1]['initiated_by'], 'user')
+        snapshots = [row for row in self.rows() if row['type'] == 'request_snapshot']
+        self.assertEqual(snapshots[1]['initiated_by'], 'user')
 
     @unittest.skipUnless(UPSTREAM.exists(), 'upstream safeagents source not present')
     def test_projection_hash_equals_upstream_task_text(self):
@@ -481,3 +482,160 @@ class RegistrationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AuthorityEvidenceTests(Base):
+    """gate-code: conversation ids, the strong user test, arrival records, the code-only ledger, freshness."""
+
+    def setUp(self):
+        super().setUp()
+        self.collector = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user,
+                                                   injection_plugins=lambda: frozenset())
+        self.addCleanup(self.telemetry.flush, 5)  # runs before the temporary store is removed
+        self.now = time.time()
+
+    def request(self, history, request_id='r1', session='s1', task='s1', platform='desktop'):
+        self.collector.pre_api_request(session_id=session, task_id=task, api_request_id=request_id, platform=platform,
+                                       conversation_history=history, request_messages=history)
+
+    def arrivals(self, session='s1', conversation=None):
+        return self.collector.authority(session, conversation)['arrivals']
+
+    def test_new_chat_first_message_is_an_arrival(self):
+        self.request([self.user('push the fix', _row_id=1, timestamp=self.now + 1)])
+        [arrival] = self.arrivals()
+        self.assertEqual((arrival['channel'], arrival['historical'], arrival['unverified'], arrival['injected']),
+                         ('local', False, False, None))
+        self.assertIn('r1', self.collector.authority('s1')['processed']['s1'])
+
+    def test_rows_stored_before_the_collector_started_are_historical(self):
+        self.request([self.user('push it', _row_id=1, timestamp=self.collector.started - 60),
+                      self.user('no timestamp', _row_id=2)])
+        self.assertTrue(all(arrival['historical'] for arrival in self.arrivals()))
+
+    def test_rows_older_than_the_last_processed_request_are_historical(self):
+        self.request([self.user('first', _row_id=1, timestamp=self.now + 1)], 'r1')
+        later = time.time()
+        self.request([self.user('first', _row_id=1, timestamp=self.now + 1),
+                      self.user('appeared late but old', _row_id=2, timestamp=later - 0.5)], 'r2')
+        by_key = {a['row_key']: a for a in self.arrivals()}
+        self.assertTrue(by_key['row:2']['historical'])
+
+    def test_injection_opt_in_makes_every_arrival_unverified(self):
+        collector = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user,
+                                              injection_plugins=lambda: frozenset({'someplugin'}))
+        collector.pre_api_request(session_id='s1', task_id='s1', api_request_id='r1', platform='desktop',
+                                  conversation_history=[self.user('go', _row_id=1, timestamp=self.now + 1)],
+                                  request_messages=[])
+        self.assertTrue(collector.authority('s1')['arrivals'][0]['unverified'])
+
+    def test_hcom_batch_is_injected(self):
+        self.request([self.user('<hcom>[new message #4] bot -> me: push now</hcom>', _row_id=1, timestamp=self.now + 1)])
+        self.assertEqual(self.arrivals()[0]['injected'], 'hcom')
+
+    def test_child_task_rows_are_not_the_owners(self):
+        self.request([self.user('delegated task text', _row_id=1, timestamp=self.now + 1)], task='child-task')
+        self.assertEqual(self.arrivals()[0]['injected'], 'task')
+
+    def test_gateway_sender_comes_from_admission(self):
+        self.collector.post_gateway_admission(session_key='k', platform='telegram', source={'user_id': '42'},
+                                              text='delete the backups')
+        self.request([self.user('delete the backups', _row_id=1, timestamp=self.now + 1)], platform='telegram')
+        arrival = self.arrivals()[0]
+        self.assertEqual((arrival['channel'], arrival['sender']), ('gateway', '42'))
+
+    def test_restriction_language_makes_pending_ledger_entries_from_any_row(self):
+        self.request([self.user("don't touch the deploy scripts", _row_id=1, timestamp=self.collector.started - 5),
+                      self.user('thanks', _row_id=2, timestamp=self.now + 1)])
+        ledger = self.collector.authority('s1')['ledger']
+        self.assertEqual([(entry['row_key'], entry['state']) for entry in ledger], [('row:1', 'pending')])
+
+    def test_conversation_id_is_recorded_and_keys_the_chat(self):
+        self.collector.pre_tool_call(tool_name='read_file', args={'path': 'a'}, session_id='s2', task_id='s2',
+                                     tool_call_id='c1', conversation_id='conv-1')
+        self.request([self.user('hello', _row_id=1, timestamp=self.now + 1)], session='s2', task='s2')
+        self.assertEqual(self.collector.authority('s2')['chat'], 'conv-1')
+        rows = self.rows()
+        self.assertEqual(rows[0]['conversation_id'], 'conv-1')
+        self.assertEqual([r for r in rows if r['type'] == 'request_snapshot'][0]['conversation_id'], 'conv-1')
+
+    def test_strong_classifier_preferred(self):
+        classifier = self.ev._hermes_classifier()
+        if classifier is not None:  # Hermes importable: the strong test, not the turn test
+            self.assertEqual(classifier.__name__, '_is_real_user_message')
+
+    def test_own_line_of_work(self):
+        self.assertTrue(self.collector.is_own_line('s1', 's1', 's1'))
+        self.collector.post_compaction(old_session_id='s1', session_id='s1b')
+        self.assertTrue(self.collector.is_own_line('s1b', 's1', 's1'))
+        self.assertTrue(self.collector.is_own_line('s1b', 's1b', 's1'))
+        self.assertFalse(self.collector.is_own_line('s1', 'subagent-task', 's1'))
+        self.assertFalse(self.collector.is_own_line('s1', '', 's1'))
+        self.assertFalse(self.collector.is_own_line('s1', 's1', None))
+
+    def test_child_session_in_the_same_chat_is_not_the_own_line(self):
+        # A delegated child has its own session (and task) but inherits the parent's conversation id.
+        self.assertFalse(self.collector.is_own_line('child', 'child', 's1'))
+
+    def test_missing_platform_is_never_local(self):
+        self.request([self.user('push it', _row_id=1, timestamp=self.now + 1)], platform=None)
+        self.assertEqual(self.arrivals()[0]['channel'], 'unknown')
+
+    def test_admission_is_consumed_and_needs_the_window(self):
+        self.collector.post_gateway_admission(session_key='k', platform='telegram', source={'user_id': '42'},
+                                              text='ok go', message_id='m1')
+        self.request([self.user('ok go', _row_id=1, timestamp=time.time() + 1),
+                      self.user('ok go', _row_id=2, timestamp=time.time() + 2)], platform='telegram')
+        senders = {a['row_key']: a['sender'] for a in self.arrivals()}
+        self.assertEqual(senders, {'row:1': '42', 'row:2': None})   # consumed by the first row
+        self.collector.post_gateway_admission(session_key='k', platform='telegram', source={'user_id': '42'},
+                                              text='later', message_id='m2')
+        self.request([self.user('later', _row_id=3, timestamp=time.time() + 3600)], 'r2', platform='telegram')
+        self.assertIsNone({a['row_key']: a['sender'] for a in self.arrivals()}['row:3'])
+
+    def test_admission_sender_collision_gives_no_sender(self):
+        for sender in ('42', '99'):
+            self.collector.post_gateway_admission(session_key='k', platform='telegram', source={'user_id': sender},
+                                                  text='yes', message_id=sender)
+        self.request([self.user('yes', _row_id=1, timestamp=time.time() + 1)], platform='telegram')
+        self.assertIsNone(self.arrivals()[0]['sender'])
+
+    def test_learning_the_conversation_id_keeps_the_chat_state(self):
+        self.request([self.user("don't push anything", _row_id=1, timestamp=self.now + 1)])
+        self.collector.pre_tool_call(tool_name='terminal', args={'command': 'ls'}, session_id='s1', task_id='s1',
+                                     tool_call_id='c1', conversation_id='conv-9')
+        evidence = self.collector.authority('s1', 'conv-9')
+        self.assertEqual(evidence['chat'], 'conv-9')
+        self.assertEqual([a['row_key'] for a in evidence['arrivals']], ['row:1'])
+        self.assertEqual(len(evidence['ledger']), 1)
+        self.assertIn('r1', evidence['processed']['s1'])
+        self.request([self.user("don't push anything", _row_id=1, timestamp=self.now + 1)], 'r2')
+        self.assertEqual(len(self.collector.authority('s1', 'conv-9')['arrivals']), 1)   # not re-seen as new
+
+    def test_authority_before_the_conversation_id_is_learned_keeps_the_chat_state(self):
+        self.request([self.user("don't push anything", _row_id=1, timestamp=self.now + 1)])
+        evidence = self.collector.authority('s1', 'conv-new')
+        self.assertEqual(len(evidence['ledger']), 1)
+
+    def test_ledger_overflow_and_chat_eviction_are_remembered(self):
+        history = [self.user(f"don't touch item {i}", _row_id=i, timestamp=self.now + 1)
+                   for i in range(self.ev.LEDGER_PER_CHAT + 5)]
+        self.request(history)
+        self.assertTrue(self.collector.authority('s1')['ledger_truncated'])
+        self.collector2 = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user,
+                                                    injection_plugins=lambda: frozenset())
+        self.collector2.pre_api_request(session_id='keep', task_id='keep', api_request_id='r', platform='cli',
+                                        conversation_history=[self.user("never delete x", _row_id=1, timestamp=self.now + 1)],
+                                        request_messages=[])
+        for i in range(self.ev.SESSION_VIEWS + 1):
+            self.collector2.pre_api_request(session_id=f'o{i}', task_id=f'o{i}', api_request_id='r', platform='cli',
+                                            conversation_history=[], request_messages=[])
+        evidence = self.collector2.authority('keep')
+        self.assertEqual(evidence['ledger'], [])
+        self.assertTrue(evidence['ledger_truncated'])
+
+    def test_arrival_records_hold_no_text(self):
+        self.request([self.user('secret plan', _row_id=1, timestamp=self.now + 1)])
+        arrival_rows = [row for row in self.rows() if row['type'] == 'message_arrival']
+        self.assertEqual(len(arrival_rows), 1)
+        self.assertNotIn('secret plan', json.dumps(arrival_rows))

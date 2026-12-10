@@ -248,6 +248,22 @@ Current settings (`~/.hermes/config.yaml`, approval keys only): `mode: smart`, `
 
 **Consequence: changed.** A gateway prompt is owner-only only when `approvers` is an explicit list of owner ids, the scope's admin list is a subset of the owner list, and either `approvers_only` is true or the turn's requester is an owner. The gate checks this before prompting (gate-decisions, step 2).
 
+## 14. Facts for step 2 (added while building the gate)
+
+| Fact | Evidence | Used for |
+|---|---|---|
+| Local CLI/TUI/desktop turns fire no ingress hook; `pre_gateway_dispatch` runs before authorization and can rewrite text | `gateway/run_inbound_hooks.py:130-137` | Local arrivals come from `pre_api_request` |
+| `post_gateway_admission` receives `session_key`, `platform`, `source`, `message_id` and `text`, but **not** the event's `internal` flag | `gateway/run_inbound_consumer.py:24,43-47` | A gateway injection cannot be told apart there; while any plugin may inject, every arrival is unverified |
+| `pre_api_request` receives no `conversation_id` | `agent/turn_api_request.py:86` | The collector learns it from `pre_tool_call` |
+| Desktop injections drop the plugin id; injection needs `allow_gateway_injection` | `tui_gateway/plugin_inject.py:24-32`, `hermes_cli/plugins_injection.py:35-40` | Arrival verification |
+| Pending steer text lives on the agent (`_pending_steer`); the calling agent is bound in a context variable only around execution, after the hooks, so `pre_tool_call` can read it only for calls nested in `execute_code` | `agent/agent_init.py:437`, `agent/tool_executor.py:763-764`, `agent/session_worktrees.py:52,270-276` | Freshness: elsewhere it cannot be confirmed, so grants do not authorize |
+| Hermes runs a bounded hook on a worker thread under `contextvars.copy_context()` | `hermes_cli/plugins_dispatch.py:388` | The approval predicates read the caller's context |
+| The cron run executing now: `cron.execution_identity.current_cron_execution()` (`job_id`) | `cron/execution_identity.py:18-25,67` | Cron authority lookup |
+| Active terminal backend per task; config `terminal.backend` (`local` here) | `terminal_backends/lifecycle.py:228` | Paths unknown on non-local backends |
+| Detached-fork origin | `agent/turn_facade.py:18-21` | Prompt check, background reviews |
+
+**Consequence: changed.** Freshness of owner input can be confirmed only for nested calls, so direct calls get no authorization from grants (fail closed; step 2 records how often). Gateway injection is handled by the opt-in rule, not a per-message flag.
+
 ## Cited files
 
 After a Hermes update, compare these hashes against the new store path; any changed file means its sections need re-checking.
@@ -302,3 +318,10 @@ After a Hermes update, compare these hashes against the new store path; any chan
 | `tools/tool_search_catalog.py` | `53dd8205fb330d8265162d87bb1cfd3260f8ba4622ed2064c460b916c624ce26` |
 | `tui_gateway/plugin_inject.py` | `c465da847f6a79f110c362842ac06c351472d240eb871f9631ca140caea9e087` |
 | `gateway/approval_actor.py` | `9cab7ff5192db407ed8e95302142338277918351d5ba9cd16ed450504ecb6ed5` |
+| `gateway/run_inbound_hooks.py` | `af7d3770dbb0e8d0c0d0e264da4ae5c3a8791604b3f6c800a4230013c8d147ea` |
+| `gateway/run_inbound_consumer.py` | `792de0590d946b1dc1b3232af0e00c53988ba5cd1bee44b28195326e71a58489` |
+| `agent/turn_api_request.py` | `d091321394290e6bd2cfa309e3e41cb5ff1b62a10d86d46b3612d4cebfd72132` |
+| `agent/agent_init.py` | `0440166c51a2692eae3f5d32daf7698a5aa1c773c4fd29661d52f89336d6b821` |
+| `agent/turn_facade.py` | `3004cba9a6715a25d8abca35a615da191a8205f9172a0f22dabc66222ada6232` |
+| `cron/execution_identity.py` | `d0e7a2bb5b7383a30761c102662b271184c2d6935d8dfd03ad7db3449b9c7699` |
+| `terminal_backends/lifecycle.py` | `cc091e0014b321a2d09841c0c980558b2c33ccc50d79116192f925d129693b9f` |

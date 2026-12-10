@@ -52,6 +52,7 @@
 !/src/hermes_safeagents/judge/
 !/src/hermes_safeagents/pane/
 !/src/hermes_safeagents/shared/
+!/src/hermes_safeagents/gate/
 
 /src/hermes_safeagents/hooks/*
 !/src/hermes_safeagents/hooks/__init__.py
@@ -149,3 +150,9 @@ src/hermes_safeagents/private-observation/
 /openspec/changes/archive/design.md
 /openspec/changes/archive/tasks.md
 /openspec/changes/archive/specs/
+
+/src/hermes_safeagents/gate/*
+!/src/hermes_safeagents/gate/*.py
+!/src/hermes_safeagents/gate/recognize/
+/src/hermes_safeagents/gate/recognize/*
+!/src/hermes_safeagents/gate/recognize/*.py
