@@ -48,6 +48,7 @@ EXIT_FLUSH_SECONDS = 1.0
 DROP_LOG_EVERY = 1000
 EVIDENCE_FILE = 'authorization-evidence.jsonl'
 SHADOW_FILE = 'authorization-shadow.jsonl'
+GATE_FILE = 'gate-decisions.jsonl'
 EVIDENCE_CAP_BYTES = 32 * 1024 * 1024
 
 
@@ -126,6 +127,9 @@ class Telemetry:
     def append_shadow(self, row):
         self._append(SHADOW_FILE, row)
 
+    def append_gate(self, row):
+        self._append(GATE_FILE, row)
+
     def _ensure_writer(self):
         if self._writer_pid != os.getpid():
             self._reset_after_fork()  # fallback when the fork hook did not run
@@ -169,7 +173,7 @@ class Telemetry:
         self.directory.chmod(0o700)
         data = (json.dumps(row, allow_nan=False) + '\n').encode()
         with self.lock:
-            if name in (EVIDENCE_FILE, SHADOW_FILE):
+            if name in (EVIDENCE_FILE, SHADOW_FILE, GATE_FILE):
                 self._rotate_if_needed(self.directory / name, len(data))
             fd = os.open(self.directory / name, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'ab') as stream:

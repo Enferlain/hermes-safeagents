@@ -206,8 +206,23 @@ def hook_callback_timeout() -> float:
     return _call(30.0, run)
 
 
+_INJECTION_CACHE = {'at': 0.0, 'value': None}
+INJECTION_TTL = 5.0
+
+
 def injection_plugins() -> frozenset:
-    """Plugins allowed to inject messages into sessions; ``{'unknown'}`` when unreadable."""
+    """Plugins allowed to inject messages into sessions; ``{'unknown'}`` when unreadable. Cached for a
+    few seconds: the collector asks on every request, from a hook thread."""
+    import time
+    now = time.monotonic()
+    if _INJECTION_CACHE['value'] is not None and now - _INJECTION_CACHE['at'] < INJECTION_TTL:
+        return _INJECTION_CACHE['value']
+    value = _injection_plugins()
+    _INJECTION_CACHE.update(at=now, value=value)
+    return value
+
+
+def _injection_plugins() -> frozenset:
     def run():
         from hermes_cli.config import load_config_readonly
         entries = ((load_config_readonly().get('plugins') or {}).get('entries') or {})
