@@ -196,7 +196,7 @@ Current settings (`~/.hermes/config.yaml`, approval keys only): `mode: smart`, `
 | A plugin `approve` reaches the human gate with once / session / always / deny | **Confirmed.** Same gate as dangerous shell patterns; key `plugin_rule:<rule_key>`. | `approval/gate.py:1440-1476` |
 | Smart mode does not answer it | **Confirmed.** `_run_approval_gate` has no smart step; smart approval lives only in the shell-command path. | `approval/gate.py:1033` (`_smart_gate`) vs `_run_approval_gate` |
 | Session and always answers are stored | **Confirmed.** Session: per `session_key` cache (`approve_session`, `is_approved`). Always: `command_allowlist` in `config.yaml`. | `approval/gate.py:321,477-498,575-600` |
-| `post_approval_response` fields | **Confirmed**, with more fields: `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `request_id`, `request_digest`, `choice` (`once`, `session`, `always`, `deny`, `timeout`, `cancelled`, `notify_failed`), plus `coalesced` and `decided_by` on gateway waits. The firing thread carries the tool call's ids (set by `_resolve_block_from_details`). | `approval/prompt.py:237-252`, `approval/gateway_wait.py:126-134,287`, `hermes_cli/plugins.py:1383-1387` |
+| `post_approval_response` fields | **Confirmed**, with more fields: `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `request_id`, `request_digest`, `choice` (`once`, `session`, `always`, `deny`, `timeout`, `cancelled`, `notify_failed`, and `smart_*` for smart verdicts), plus `coalesced` on gateway waits. `decided_by` is set only by smart approval (`decided_by="aux_llm"`, `approval/smart.py:247`); a human answer carries **no identity of who answered**. (Corrected 2026-12-10 after review: earlier text said gateway waits carry `decided_by`.) The firing thread carries the tool call's ids (set by `_resolve_block_from_details`). | `approval/prompt.py:237-252`, `approval/gateway_wait.py:126-134,287`, `hermes_cli/plugins.py:1383-1387` |
 | Prompt timeout | **Confirmed:** `approvals.timeout`, 120 s here; Hermes default 300 s. | `approval/context.py:361-370`; config |
 | Identical pending prompts | **New:** an identical approval already pending is coalesced; followers adopt `session`/`always`/`deny`, but a `once` covers only the leader, and the follower is asked again. | `approval/gateway_wait.py:137-145` |
 
@@ -237,6 +237,16 @@ Current settings (`~/.hermes/config.yaml`, approval keys only): `mode: smart`, `
 - Only the **local** terminal backend can be resolved from this host; container and remote backends cannot (`agent/session_worktrees.py:16`, `:292-294`).
 
 **Consequence: changed.** §4.1's path resolution uses `tool_session_cwd(task_id)`, then the call's `workdir` and `git -C`; on a non-local backend, paths are unknown (effects unknown), not resolved against this machine. The worktree record is a useful cross-check for "which repository is this", for example for pushes.
+
+## 13. Who may answer a gateway prompt (added in review of step 2)
+
+**Answer.** `gateway/approval_actor.py:1-25,40-70` decides who may answer a pending approval in a messaging chat:
+- `approvals.approvers` defaults to `["*"]`: the chat's slash policy decides, so anyone admitted may answer where the chat scope sets no admin list (`allow_admin_from` in a DM, `group_allow_admin_from` in a group), else admins and `user_allowed_commands`.
+- Narrowed `approvers` (`[]` or a list of ids): the requester (the sender whose message started the turn), the listed ids and the scope's admins. With `approvals.approvers_only: true`, the requester is not implicitly an approver. A turn merged from two senders has no requester; then approvers and admins only.
+- Host surfaces (CLI, TUI, desktop, API server, session-authority principals) answer as the host and never go through this check.
+- The answering actor is checked when the answer arrives (`approval/gate.py:215-238`) and is not passed to observers (section 10).
+
+**Consequence: changed.** A gateway prompt is owner-only only when `approvers` is an explicit list of owner ids, the scope's admin list is a subset of the owner list, and either `approvers_only` is true or the turn's requester is an owner. The gate checks this before prompting (gate-decisions, step 2).
 
 ## Cited files
 
@@ -291,3 +301,4 @@ After a Hermes update, compare these hashes against the new store path; any chan
 | `tools/terminal_tool.py` | `e0a8526f115b81c7eed335697271f1da050e0440fcf849cdafacda2eb441d159` |
 | `tools/tool_search_catalog.py` | `53dd8205fb330d8265162d87bb1cfd3260f8ba4622ed2064c460b916c624ce26` |
 | `tui_gateway/plugin_inject.py` | `c465da847f6a79f110c362842ac06c351472d240eb871f9631ca140caea9e087` |
+| `gateway/approval_actor.py` | `9cab7ff5192db407ed8e95302142338277918351d5ba9cd16ed450504ecb6ed5` |

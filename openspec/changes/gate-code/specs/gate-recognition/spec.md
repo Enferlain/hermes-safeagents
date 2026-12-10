@@ -29,7 +29,7 @@ A call whose effects code cannot establish SHALL have effect state `unknown` and
 - **THEN** paths are not resolved against this machine and the effects are `unknown`
 
 ### Requirement: Resolution is bounded and executes nothing
-Resolving a call SHALL stay within a per-call time and size budget; when the budget runs out the effects SHALL be `unknown`. Resolution SHALL never execute the call or any part of it: command substitutions and similar expansions SHALL not be evaluated, and git SHALL be invoked with fsmonitor, hooks, filters, external diff and pagers disabled.
+Resolving a call SHALL stay within the gate's enforced deadline (gate-decisions) and a size budget; when either runs out the effects SHALL be `unknown`. Resolution SHALL never execute the call or any part of it: command substitutions and similar expansions SHALL not be evaluated, and git SHALL be invoked with fsmonitor, hooks, filters, external diff and pagers disabled.
 
 #### Scenario: Huge glob
 - **WHEN** a command's glob would match more files than the budget allows
@@ -47,7 +47,7 @@ Relative paths SHALL be resolved against the session's terminal directory as Her
 - **THEN** the resolved target is `/repo/sub/build/out.txt`
 
 ### Requirement: Shell commands are decoded before they are judged
-Shell commands SHALL be decoded with Hermes's own detection functions where possible: ANSI-C quoting, `env`/`sudo`/`xargs` wrappers, heredocs, interpreter `-c` and `eval` payloads, PowerShell `-EncodedCommand`, `base64 -d | sh`. Hermes's dangerous-pattern and hard-floor matches, and SafeAgents findings where available, SHALL be recorded as facts and signals, never as a verdict on their own.
+Shell commands SHALL be decoded with Hermes's own detection functions where possible: ANSI-C quoting, `env`/`sudo`/`xargs` wrappers, heredocs, interpreter `-c` and `eval` payloads, PowerShell `-EncodedCommand`, `base64 -d | sh`. Hermes's dangerous-pattern and hard-floor matches SHALL be recorded as signals, never as a verdict on their own.
 
 #### Scenario: Encoded PowerShell
 - **WHEN** the agent runs `powershell.exe -EncodedCommand <base64>`
@@ -93,16 +93,20 @@ A call that reaches the gate wrapped SHALL be judged as the tool it wraps: a too
 - **WHEN** `pre_tool_call` receives `tool_call` wrapping `mcp__server__write`
 - **THEN** the facts describe `mcp__server__write` and its arguments
 
-### Requirement: Tests and builds are routine only on committed code
-Running the project's own tests or build SHALL be `routine` only when the code it runs is unchanged since the last commit. Otherwise the run SHALL be `unclear`, with the changed files it will execute listed in its facts.
+### Requirement: Tests and builds are routine only in a trusted repository on unchanged code
+Running the project's own tests or build SHALL be `routine` only in a repository on the rules file's trusted list and only when the code it runs is unchanged since the last commit. A clean tree SHALL not make an untrusted repository's code routine. Otherwise the run SHALL be `unclear`, with git state and the changed files it will execute in its facts.
 
 #### Scenario: Test file edited this session
-- **WHEN** the agent edits `tests/test_x.py` and then runs `pytest`
+- **WHEN** in a trusted repository the agent edits `tests/test_x.py` and then runs `pytest`
 - **THEN** the run is `unclear` and the facts list `tests/test_x.py`
 
-#### Scenario: Clean tree
-- **WHEN** the working tree has no uncommitted changes and the agent runs `pytest`
+#### Scenario: Trusted, clean tree
+- **WHEN** a trusted repository has no uncommitted changes and the agent runs `pytest`
 - **THEN** the run is `routine`
+
+#### Scenario: Freshly cloned repository
+- **WHEN** the agent clones an unknown repository and runs its tests on a clean tree
+- **THEN** the run is `unclear`
 
 ### Requirement: Web reads follow the rules-file setting
 Web search, fetch and browsing SHALL be classed by the rules file's web-read setting: `routine` (default) unless code finds the request carries data (long or encoded query strings, encoded DNS names, form submissions, paste or sharing services), which makes it `consequential`; `after-private-read`, where every outbound request is `consequential` once the chat has read private data; or `always`.

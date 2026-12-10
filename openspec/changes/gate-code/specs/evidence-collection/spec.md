@@ -39,7 +39,7 @@ Each snapshot SHALL include the real user rows classified from `conversation_his
 ## ADDED Requirements
 
 ### Requirement: Message arrival records
-The collector SHALL record, once per user message, an arrival record: `conversation_id`, row id, time, channel (`local` or `gateway`), the gateway sender id when known, and whether the message was injected by a plugin or another agent (gateway `internal` events, recognized hcom batches). A local message SHALL be marked `unverified` whenever any enabled plugin can inject into local sessions. The gate reads these records; they hold no message text.
+The collector SHALL write one arrival record per user message, without message text: `conversation_id`, row id, time, channel (`local` or `gateway`), the gateway sender id taken after admission, and whether it was injected (gateway `internal` events, hcom batches). Rows Hermes stored before the collector started, or before the last request it processed for that chat, SHALL be `historical`; local rows SHALL be `unverified` while any enabled plugin can inject into local sessions.
 
 #### Scenario: Owner types in the desktop app
 - **WHEN** the owner sends a message in a desktop session and no plugin may inject messages
@@ -52,3 +52,11 @@ The collector SHALL record, once per user message, an arrival record: `conversat
 #### Scenario: Injection possible
 - **WHEN** a plugin has `allow_gateway_injection` set
 - **THEN** local arrival records are marked `unverified`
+
+#### Scenario: Collector starts in an existing chat
+- **WHEN** the first snapshot the collector sees for a chat carries user rows stored before it started
+- **THEN** those rows' arrival records are marked `historical`
+
+#### Scenario: New chat
+- **WHEN** a new chat's first message is stored after the collector started
+- **THEN** its arrival record is not `historical`
