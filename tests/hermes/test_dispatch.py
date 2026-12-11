@@ -1,0 +1,270 @@
+"""Nested-dispatch proof (gate-code design 14, task 5.1): the gate registered in ``enforce`` inside the
+installed Hermes, driven through Hermes's own dispatch paths.
+
+Runs only with Hermes's Python under ``scripts/check.py --suite hermes`` (temporary HOME and
+HERMES_HOME); skipped elsewhere. Recognition is stubbed (a probe tool whose argument picks the facts),
+so these tests prove that Hermes enforces the gate's directives on each path, not what the gate
+recognizes (tests/gate covers that).
+"""
+import asyncio
+import json
+import os
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+try:
+    import hermes_cli  # noqa: F401
+    HERMES = True
+except ImportError:
+    HERMES = False
+
+CHECK_HOME = '.hermes-safeagents-check-' in os.environ.get('HERMES_HOME', '')
+REASON = 'needs the installed Hermes under scripts/check.py --suite hermes'
+PROBE = 'hsa_probe'
+OUTCOMES = {'run': ('file.read', '/probe/read'), 'block': ('file.delete', '/probe/blocked'),
+            'prompt': ('git.push.fast_forward', 'ssh://probe/repo#main'), 'raise': ('file.read', '/probe/raise')}
+
+
+@unittest.skipUnless(HERMES and CHECK_HOME, REASON)
+class DispatchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from gate._load import gate
+        cls.H, cls.S, cls.F, cls.D, cls.A = (gate(n) for n in ('hook', 'state', 'facts', 'decide', 'authority'))
+        cls.B = gate('bridge')
+        from hermes_cli.plugins import get_plugin_manager
+        from tools.registry import registry
+        cls.manager = get_plugin_manager()
+        cls.ran = []
+
+        def probe(args, **_kw):
+            cls.ran.append(args.get('outcome'))
+            if args.get('outcome') == 'raise':
+                raise RuntimeError('probe failure')
+            return json.dumps({'ok': True})
+        schema = {'name': PROBE, 'description': 'gate probe',
+                  'parameters': {'type': 'object', 'properties': {'outcome': {'type': 'string'}}}}
+        registry.register(name=PROBE, toolset=PROBE, schema=schema, handler=probe)
+        cls.root = Path(os.environ['HERMES_HOME']) / 'hermes-safeagents' / 'gate'
+        store = cls.S.GateState(cls.root)
+        store.init()
+        store.write('config', {'mode': 'enforce', 'owners': [], 'deadline_s': 3})
+        store.write('rules', dict(store.load().rules, never=[{'operation': 'file.delete', 'target': '/probe/blocked'}]))
+
+        def recognize(tool, args, ctx):
+            op, target = OUTCOMES.get(args.get('outcome'), OUTCOMES['run'])
+            return cls.F.Facts(tool=tool, effects=(cls.F.Effect(op, target),), action=f'probe {args.get("outcome")}').classified()
+        cls.recognize_patch = mock.patch.object(cls.H, 'recognize', side_effect=recognize)
+        cls.recognize_patch.start()
+        cls.rows = []
+
+        class Sink:
+            def append_gate(self, row):
+                cls.rows.append(row)
+
+        class Collector:
+            own_line = True
+
+            def authority(self, session, chat=None):
+                return {'processed': {session: ['r1']}} if session else {}
+
+            def is_own_line(self, session, task, chat):
+                return self.own_line and bool(session and task and chat)
+        cls.collector = Collector()
+        cls.added = []
+
+        class Ctx:
+            def register_hook(self, name, fn):
+                cls.manager._hooks.setdefault(name, []).append(fn)
+                cls.added.append((name, fn))
+        cls.gate = cls.H.register(Ctx(), Sink(), cls.collector, root=cls.root)
+
+    @classmethod
+    def tearDownClass(cls):
+        for name, fn in cls.added:
+            cls.manager._hooks.get(name, []).remove(fn)
+        cls.recognize_patch.stop()
+
+    def setUp(self):
+        import tools.terminal_tool as terminal_tool
+        self.ran.clear()
+        self.rows.clear()
+        self.answers = []
+        self.choice = None
+        self.terminal_tool = terminal_tool
+        terminal_tool.set_approval_callback(None)
+        self.addCleanup(terminal_tool.set_approval_callback, None)
+        self.env = mock.patch.dict(os.environ, {'HERMES_INTERACTIVE': '0'})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        with self.gate.store._lock:
+            store = self.S.GateState(self.root)
+            store.write('grants', [])
+
+    def ask(self, choice):
+        """A person at the CLI answering ``choice``."""
+        os.environ['HERMES_INTERACTIVE'] = '1'
+        self.choice = choice
+
+        def callback(command, description, **_kw):
+            self.answers.append(description)
+            return self.choice
+        self.terminal_tool.set_approval_callback(callback)
+
+    # --- the five dispatch paths ---------------------------------------------------------------
+    IDS = {'task_id': 'task-1', 'session_id': 'sess-1', 'tool_call_id': 'call-1', 'conversation_id': 'chat-1',
+           'api_request_id': 'r1'}
+
+    def direct(self, outcome, **ids):
+        from tools.calls import handle_function_call
+        return handle_function_call(PROBE, {'outcome': outcome}, **{**self.IDS, **ids})
+
+    def tool_call(self, outcome, **ids):
+        from tools.calls import handle_function_call
+        return handle_function_call('tool_call', {'calls': [{'name': PROBE, 'arguments': {'outcome': outcome}}]},
+                                    enabled_toolsets=[PROBE, 'tool_search'], **{**self.IDS, **ids})
+
+    def connector_batch(self, outcome, **ids):
+        from tools.calls import CallIds
+        from tools.connectors import dispatch
+        plan = SimpleNamespace(name=PROBE, arguments={'outcome': outcome}, position=0)
+        partition = SimpleNamespace(local=[], errors=[], remote=[plan])
+        with mock.patch.object(dispatch, 'partition_calls', return_value=partition):
+            merged = {**self.IDS, **ids}
+            call_ids = CallIds(merged['task_id'], merged['session_id'], merged['tool_call_id'], None,
+                               merged['api_request_id'], merged['conversation_id'])
+            return dispatch.dispatch_connector_batch([{'name': PROBE}], call_ids, user_task=None, enabled_tools=None,
+                                                     middleware_trace=[], enabled_toolsets=None, disabled_toolsets=None)
+
+    def sandbox(self, outcome, **ids):
+        from tools.code_execution_rpc import dispatch_sandbox_call
+        merged = {**self.IDS, **ids}
+        task = merged.pop('task_id')
+        return dispatch_sandbox_call(PROBE, {'outcome': outcome}, task, **merged)
+
+    def mcp(self, outcome, **_ids):
+        import tools.schemas as schemas
+        from agent.transports import hermes_tools_mcp_server as server_module
+        real = schemas.get_tool_definitions
+        probe = {'type': 'function', 'function': {'name': PROBE, 'description': 'gate probe', 'parameters': {
+            'type': 'object', 'properties': {'outcome': {'type': 'string'}}}}}
+
+        def definitions(*args, **kwargs):   # the probe is not in a default toolset: list it here
+            return list(real(*args, **kwargs) or []) + [probe]
+        with mock.patch.object(server_module, 'EXPOSED_TOOLS', (PROBE,)), \
+                mock.patch.object(schemas, 'get_tool_definitions', side_effect=definitions):
+            server = server_module._build_server()
+        result = asyncio.run(server.call_tool(PROBE, {'outcome': outcome}))
+        return json.dumps([getattr(part, 'text', str(part)) for part in getattr(result, 'content', [result])])
+
+    PATHS = ('direct', 'tool_call', 'connector_batch', 'sandbox', 'mcp')
+
+    def each_path(self):
+        for name in self.PATHS:
+            with self.subTest(path=name):
+                yield name, getattr(self, name)
+
+    # --- block, approve, run ------------------------------------------------------------------
+    def test_routine_runs_on_every_path(self):
+        for name, path in self.each_path():
+            self.ran.clear()
+            path('run')
+            self.assertEqual(self.ran, ['run'], name)
+
+    def test_block_stops_the_tool_and_returns_the_message_on_every_path(self):
+        for name, path in self.each_path():
+            self.ran.clear()
+            result = path('block')
+            self.assertEqual(self.ran, [], name)
+            self.assertIn('you said not to', result, name)
+
+    def test_no_approval_surface_blocks_on_every_path(self):
+        for name, path in self.each_path():
+            self.ran.clear()
+            result = path('prompt')
+            self.assertEqual(self.ran, [], name)
+            self.assertIn("can't be asked here", result, name)
+
+    def test_approve_deny_and_timeout_do_not_run_once_runs(self):
+        for name in ('direct', 'tool_call', 'connector_batch', 'sandbox'):
+            for choice, runs in (('deny', False), ('timeout', False), ('once', True)):
+                with self.subTest(path=name, choice=choice):
+                    self.ran.clear()
+                    self.ask(choice)
+                    getattr(self, name)('prompt', tool_call_id=f'{name}-{choice}')
+                    self.assertEqual(self.ran == ['prompt'], runs)
+        self.assertTrue(all('security gate asks' in text for text in self.answers))
+        outcomes = [row['choice'] for row in self.rows if row['type'] == 'prompt_outcome']
+        self.assertEqual(outcomes, ['deny', 'timeout', 'once'] * 4)
+
+    # --- identity, errors, threads --------------------------------------------------------------
+    def test_missing_ids_never_relax(self):
+        # Through the running gate's own store: a grant written by another process is held back by its floor.
+        self.gate.store.add_grant(self.A.session_grant(self.A.Scope('chat-1', 'task-1', True),
+                                             self.F.Effect(*OUTCOMES['prompt']), 'g1', 0.0))
+        with mock.patch.object(self.B, 'pending_owner_input', return_value=False):
+            self.direct('prompt')
+            self.assertEqual(self.ran, ['prompt'], 'a fresh session grant covers the call with every id present')
+            for missing in ('conversation_id', 'task_id'):
+                with self.subTest(missing=missing):
+                    self.ran.clear()
+                    self.direct('prompt', **{missing: ''})
+                    self.assertEqual(self.ran, [])
+            self.ran.clear()
+            self.mcp('prompt')   # the MCP server passes no ids at all
+            self.assertEqual(self.ran, [])
+
+    def test_a_tool_that_raises_leaves_the_gate_working(self):
+        result = self.direct('raise')
+        self.assertIn('probe failure', result)
+        self.assertEqual(self.ran, ['raise'])
+        self.ran.clear()
+        self.assertIn('you said not to', self.direct('block'))
+        self.assertEqual(self.ran, [])
+
+    def test_an_exception_inside_hermes_dispatcher_lets_the_tool_run(self):
+        """Recorded Hermes behaviour, not the gate's: tools/calls.py and agent/tool_executor.py catch an
+        exception from the hook dispatcher itself and proceed ("hook failures never block"). The gate's
+        own callback never raises; a fault in Hermes's dispatcher is outside what a plugin can close."""
+        import hermes_cli.plugins as plugins
+        with mock.patch.object(plugins, '_get_pre_tool_call_directive_details', side_effect=RuntimeError('dispatcher')):
+            self.direct('block')
+        self.assertEqual(self.ran, ['block'])
+
+    def test_bridge_predicates_read_the_callers_context_on_the_hook_worker(self):
+        from gateway.session_context import clear_session_vars, set_session_vars
+        seen = []
+        real = self.B.prompt_context
+
+        def spy():
+            context = real()
+            seen.append((threading.current_thread().name, context.get('source')))
+            return context
+        tokens = set_session_vars(source='desktop')
+        try:
+            with mock.patch.object(self.B, 'prompt_context', side_effect=spy):
+                self.direct('prompt', tool_call_id='ctx-1')
+        finally:
+            clear_session_vars(tokens)
+        self.assertTrue(seen)
+        thread, source = seen[0]
+        self.assertNotEqual(thread, threading.main_thread().name)
+        self.assertEqual(source, 'desktop')
+
+    def test_executor_path_asks_the_gate_with_the_agents_identity(self):
+        from agent import tool_executor
+        agent = SimpleNamespace(session_id='sess-1', _current_turn_id='u1', _current_api_request_id='r1',
+                                _inherited_conversation_id='chat-1')
+        ref = tool_executor._ToolCallRef(PROBE, {'outcome': 'block'}, 'task-1', 'call-x', [])
+        message, _args = tool_executor._pre_tool_block(agent, ref)
+        self.assertIn('you said not to', message or '')
+        decision = [row for row in self.rows if row['type'] == 'decision'][-1]
+        self.assertEqual((decision['conversation_id'], decision['task_id']), ('chat-1', 'task-1'))
+        self.assertEqual(self.ran, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

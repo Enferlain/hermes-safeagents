@@ -139,11 +139,13 @@ src/hermes_safeagents/private-observation/
 !/openspec/changes/*/design.md
 !/openspec/changes/*/tasks.md
 !/openspec/changes/*/specs/**/spec.md
+!/openspec/changes/*/hermes-suite.txt
 !/openspec/changes/archive/*/.openspec.yaml
 !/openspec/changes/archive/*/proposal.md
 !/openspec/changes/archive/*/design.md
 !/openspec/changes/archive/*/tasks.md
 !/openspec/changes/archive/*/specs/**/spec.md
+!/openspec/changes/archive/*/hermes-suite.txt
 /openspec/specs/spec.md
 /openspec/changes/archive/.openspec.yaml
 /openspec/changes/archive/proposal.md
