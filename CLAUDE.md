@@ -67,6 +67,7 @@ uv run --locked python scripts/check.py              # full data-free suite (wha
 uv run --locked python scripts/check.py --suite python
 uv run --locked python scripts/check.py --suite ui   # Node.js 24+
 uv run --locked python scripts/check.py --suite lint # ruff, pinned in the dev group
+uv run --locked python scripts/check.py --suite hermes # gate inside the installed Hermes (not in CI, not default)
 ```
 
 Backend tests need Linux/WSL (POSIX ownership, fcntl). `check.py` runs them under a
@@ -75,13 +76,15 @@ captures: synthetic owner-only fixtures only.
 
 ## Architecture Overview
 
-Hermes plugin for local, **log-only** security observation. It never changes
-enforcement, never executes captured calls, and keeps private records on this machine.
-See README.md for the module map.
+Hermes plugin for local security observation and a security gate. Observation is
+**log-only**; the gate (`gate/`, docs/SECURITY_GATE.md) can block or ask for approval, but
+only when its own owner-only config says `observe` or `enforce` (it ships `off`). Nothing
+here executes captured calls, and private records stay on this machine. See README.md for
+the module map.
 
 - `src/hermes_safeagents/` is organized by role: `hooks/` (runs inside Hermes),
-  `pane/` (pane backend), `judge/` (judge and replay scripts), `shared/`, plus
-  `dashboard/` and `desktop/`, whose locations Hermes fixes.
+  `pane/` (pane backend), `judge/` (judge and replay scripts), `gate/` (security gate),
+  `shared/`, plus `dashboard/` and `desktop/`, whose locations Hermes fixes.
 - `scripts/deploy.py` installs the tracked tree to `~/.hermes/plugins/hermes-safeagents/`
   (dry run unless `--apply`; backs up first; removes code files the tree no longer ships)
   and optionally `desktop/plugin.js` to the Windows desktop plugin folder. There is no
@@ -90,14 +93,25 @@ See README.md for the module map.
   `trial/private-observation/`, `trial/journal.jsonl`, `trial/logs/`, `.venv-trial/`),
   never in a checkout. Default Hermes profile only.
 - `__init__.register` installs hooks: `telemetry` always; `evidence` and `shadow`
-  only with `HERMES_SAFEAGENTS_EVIDENCE=1` / `HERMES_SAFEAGENTS_SHADOW=1`.
+  only with `HERMES_SAFEAGENTS_EVIDENCE=1` / `HERMES_SAFEAGENTS_SHADOW=1`; the gate only
+  when `~/.hermes/hermes-safeagents/gate/config.json` sets a mode other than `off`
+  (environment variables never change it). Gate state and its owner CLI (`gate/cli.py`)
+  live in that folder; gate records go to `trial/private-observation/gate-decisions.jsonl`.
+- **Gate bridge rule.** Every Hermes import the gate makes lives in `gate/bridge.py`, each
+  wrapped with a fail-closed default; the rest of `gate/` is plain data in, decision out.
+  `gate/hermes_hashes.py` mirrors the cited-files table of docs/GATE_INVENTORY.md (a test
+  keeps them equal); after a Hermes update, drift turns prompting off until the changed
+  files are re-checked and the table re-baselined.
 - The pane talks to `dashboard/plugin_api.py`, which loads `pane/service.py`.
 - `tests/` mirrors the package folders; `tests/ui/` covers `plugin.js`. Suites import
   fixtures across folders with absolute imports (`from hooks.test_shadow import Base`).
+  `tests/hermes/` runs only under `--suite hermes` (Hermes's own Python, found from the
+  `hermes` launcher or `HERMES_SAFEAGENTS_HERMES_PYTHON`) and is skipped elsewhere.
 
 ## Conventions & Patterns
 
-- **`.gitignore` is an exact allowlist.** A new module, doc, script or workflow stays
+- **`.gitignore` is an exact allowlist** (`gate/*.py` and `gate/recognize/*.py` are globs,
+  so new gate modules are tracked). A new module, doc, script or workflow stays
   untracked until it is added there. Check `git status --ignored` after adding files.
 - **Trusted modules load each other by file path**: `Path(__file__).with_name('x.py')`
   within a folder, `Path(__file__).resolve().parents[1] / 'shared' / 'x.py'` across folders

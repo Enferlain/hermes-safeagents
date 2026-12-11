@@ -20,8 +20,12 @@ Evaluation and benchmark work lives separately in
   running as a collector-only trial since 2026-12-04
   ([COLLECTOR_TRIAL.md](docs/COLLECTOR_TRIAL.md)).
 - Shadow scorer (`HERMES_SAFEAGENTS_SHADOW=1`): implemented, off.
-- Enforcement: the agreed goal is in [SECURITY_GATE.md](docs/SECURITY_GATE.md).
-  Nothing there is built yet; nothing here blocks or approves actions today.
+- Security gate ([SECURITY_GATE.md](docs/SECURITY_GATE.md)): step 2, the code part,
+  is built in `gate/` and proven inside the installed Hermes (`--suite hermes`). It ships
+  **off**: modes are off / observe / enforce in its own owner-only config, and switching it
+  on needs the owner. Until the decision model (step 3) exists, every authorization
+  question uses the model-unavailable fallbacks: consequential calls prompt, routine calls
+  run on code-only checks.
 
 ## Layout
 
@@ -35,6 +39,7 @@ desktop UI → `%LOCALAPPDATA%/hermes/desktop-plugins/hermes-safeagents/`.
 | `hooks/` | Runs inside Hermes on every call | `telemetry.py` (metadata-only observers), `evidence.py` (opt-in evidence collector), `shadow.py` (opt-in shadow scorer) |
 | `pane/` | Pane backend | `service.py` (read/review/stack control), `overview.py`, `context.py`, `locate_match.py`, `managed_monitor.py`, `finding_titles.json` |
 | `judge/` | Judge adapter and offline replay (standalone scripts under `.venv-trial`) | `judge_adapter.py`, `observe.py`, `observation.py`, `replay_model.py`, `replay_qev.py`, `replay_safety.py`, `decision_models.py`, `gguf_metadata.py` |
+| `gate/` | Security gate (off by default) | `facts.py`, `shell.py`, `paths.py`, `recognize/` (effects per tool family), `authority.py`, `decide.py`, `state.py`, `cli.py` (owner command), `bridge.py` (every Hermes import), `deadline.py`, `drift.py`, `hermes_hashes.py`, `records.py`, `hook.py` |
 | `shared/` | Used across folders | `identity.py` (identifier validation), `selfguard.py` (self-protection checks, also loaded by the SafeAgents proxy) |
 | `dashboard/` | Hermes dashboard mount | `manifest.json`, `plugin_api.py` (router) |
 | `desktop/` | Pane UI | `plugin.js` |
@@ -61,8 +66,9 @@ Observation captures, journals, replay logs and the trusted check venv are
 runtime state, not source. They live under the plugin data directory
 `~/.hermes/hermes-safeagents/` (default profile only), which mirrors the
 historical `trial/` layout — `trial/private-observation/`,
-`trial/journal.jsonl`, `trial/logs/`, `.venv-trial/`. No state lives inside a
-source checkout.
+`trial/journal.jsonl`, `trial/logs/`, `.venv-trial/`. The gate keeps its config,
+rules, grants and signed digests in `gate/` (owner-only; `python gate/cli.py init`
+creates it). No state lives inside a source checkout.
 
 Work is tracked in beads (`bd ready`); see `CLAUDE.md` for contributor and
 agent conventions.
@@ -74,6 +80,7 @@ uv sync --locked                 # dependency environment (or UV_PROJECT_ENVIRON
 uv run --locked python scripts/check.py          # full data-free suite
 uv run --locked python scripts/check.py --suite ui   # UI suite only
 uv run --locked python scripts/check.py --suite lint # ruff (syntax errors and pyflakes)
+uv run --locked python scripts/check.py --suite hermes # the gate inside the installed Hermes (local only)
 ```
 
 Backend tests require Linux/WSL (POSIX ownership semantics, fcntl). The UI

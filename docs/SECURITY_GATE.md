@@ -115,7 +115,7 @@ Resolution runs inside the hook, so it is bounded and must not execute anything:
 ### 4.2 Routine, consequential, unclear
 
 - **Routine runs without needing authorization, and normally without a model.** The exception is the restriction check (§3). That covers reading ordinary files, searching, editing ordinary project files, running the project's own tests and builds, and read-only git. "Routine" means *recognizably routine*, not "inside the project".
-  - **Tests and builds are routine only in a repository on your trusted list, and only when the code they run is unchanged since the last commit.** A clean tree is not trust: a freshly cloned repository can be clean and hostile. Otherwise an ordinary edit followed by a test run would execute code no check has seen. Changed files that the run will execute go through the effect questions, as a script does (inferred), so ordinary development is not prompted once step 3 reads them.
+  - **Tests and builds are routine only in a repository on your trusted list, and only when the code they run is unchanged since the last commit.** A clean tree is not trust: a freshly cloned repository can be clean and hostile. Otherwise an ordinary edit followed by a test run would execute code no check has seen. Changed files that the run will execute go through the effect questions, as a script does (inferred), so ordinary development is not prompted once step 3 reads them. The trusted list is `trusted_repos` in the rules file (§9): you add a repository by editing the file and accepting the change with the owner command; the agent cannot add one.
   - **Web reads** (search, fetch, browsing) are routine unless code finds that the request carries data: long or encoded query strings, encoded DNS names, form submissions, or a paste or sharing service. Those are consequential and get the "does it send data off the machine" question. The rules file sets this: `routine` (the default), `after-private-read` (every outbound request is consequential once the chat has read private data), or `always`.
 - **These are never routine:**
   - reading credentials, keys, `.env` files, token stores, browser profiles or other private data. The main model is hosted, so a read already sends the content to the provider;
@@ -389,7 +389,8 @@ The earlier authorization benchmark is not the basis for this design. It asked o
   - For always-ask items, "ask" rules and "ask first" restrictions, a session or always answer is treated as once, and the pane offers only "once". These are re-asked every time by design, so a lasting grant would never be consulted.
   - Revoke and the kill switch act on the plugin's list. Hermes's leftover `plugin_rule` entries are cleaned up (§14).
   - Hermes keeps only the first plugin's `approve` `rule_key`. Another plugin returning `approve` with a coarse key could win and bring back whole-tool grants. No enabled plugin does this today, and the pane shows other plugins that register `pre_tool_call`.
-- **The rules file** holds never / ask / always entries and is edited by the owner. In the flow, "never" is checked in step 2 (restrictions), and "ask" and "always" in step 3 (permission).
+- **What takes only a once.** A session grant or always rule never covers a call whose target does not pin down what happens: inline or script code (`code.exec`), delegation, host changes such as `sudo`, process input and control, cron changes, data sent to a host (until narrower endpoint grants exist), skill writes, and memory rewrites or deletes. Memory additions may take one. A delete grant or rule carries the file count it was given for, and a larger or uncountable delete is not covered.
+- **The rules file** holds never / ask / always entries, the trusted repositories (§4.2) and the web-read setting, and is edited by the owner. In the flow, "never" is checked in step 2 (restrictions), and "ask" and "always" in step 3 (permission).
   - Edits by the agent are always blocked.
   - Changes the plugin did not make are treated as tampering: grants are ignored and you are alerted.
 - **Kill switch:** stops autonomous runs and revokes all grants.
@@ -453,6 +454,9 @@ These records, with your real reactions, **replace labels as the dataset**.
 
   Both are covered by the inventory in §14.
 - **Speed.** A hook timeout makes Hermes block every call for at least 60 s, so the gate must be fast and bounded.
+- **Plugin injection in the classic CLI.** There a plugin's `inject_message` is queued like typed text and needs no opt-in (GATE_INVENTORY §11). hcom batches are recognized by their format; any other plugin injecting into the classic CLI could pass as you. Desktop, TUI and gateway injection need `allow_gateway_injection`, and while any plugin has it every arrival counts as unverified.
+- **Faults inside Hermes's dispatcher.** Hermes catches an exception raised by its own hook dispatcher and runs the tool ("hook failures never block"; recorded by `tests/hermes`). The gate's callback never raises; a fault in Hermes itself is outside what a plugin can close.
+- **Calls on your computer.** A `device="user"` call runs on your computer through the Desktop app, behind Hermes's own consent card. The gate cannot resolve its paths there, so such calls have unknown effects (GATE_INVENTORY §15).
 
 ## 14. Building it
 
@@ -467,7 +471,7 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how to clean up Hermes's leftover `plugin_rule` entries. The alternative is a stable per-target `rule_key`, with revocation kept in sync in both stores;
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
-2. **The code part.** Recognizers, effect resolution, rules and grants, the oversight block, messages and records. All of it is testable without a model.
+2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook, proven on Hermes's own dispatch paths (`scripts/check.py --suite hermes`). It ships off; model questions use the model-unavailable fallbacks until step 3.
 3. **The model part.** Input rendering, the question set, the test set, thresholds and the choice of model.
 4. **The pane.**
 5. **Switching on, with your yes.** Deploy first, then enforce.

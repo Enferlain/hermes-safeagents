@@ -36,7 +36,7 @@
 ## 5. Proof against the installed Hermes and documentation
 
 - [x] 5.1 Add `tests/hermes/` and `scripts/check.py --suite hermes` per design 14 (all five paths; block; approve with deny, timeout, once and no approval surface; missing ids; a raising tool; an exception inside the dispatcher; predicates on the hook worker thread); verify by running it locally and saving its output to `openspec/changes/gate-code/hermes-suite.txt`.
-- [ ] 5.2 Document the gate in README.md, CLAUDE.md (gate folder, bridge rule, `hermes` suite) and SECURITY_GATE.md (§13 residual risk of classic-CLI injection; §14 step 2 done; trusted-repository list in §4.2 and §9), add a CHANGELOG entry; verify links resolve and `python scripts/check.py` passes all default suites.
+- [x] 5.2 Document the gate in README.md, CLAUDE.md (gate folder, bridge rule, `hermes` suite) and SECURITY_GATE.md (§13 residual risk of classic-CLI injection; §14 step 2 done; trusted-repository list in §4.2 and §9), add a CHANGELOG entry; verify links resolve and `python scripts/check.py` passes all default suites.
 - [ ] 5.3 Run the gate in `observe` against recorded fixtures only (no live gateway) and confirm a mixed sample produces the expected decisions and records; verify `openspec validate gate-code --strict` passes; have the change reviewed by a Sonnet medium-effort subagent before committing.
 
 ## Workflow follow-up
