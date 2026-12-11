@@ -186,7 +186,7 @@ def _calls(events, now):
         if key not in calls or stamp >= calls[key]['time']:
             calls[key] = {'time': stamp, 'tool': event.get('tool'), 'status': event.get('status'),
                           'session_id': event.get('session_id'), 'turn_id': event.get('turn_id'),
-                          'tool_call_id': event.get('tool_call_id')}
+                          'tool_call_id': event.get('tool_call_id'), 'task_shape': event.get('task_shape')}
         calls[key]['first'] = first
     return calls
 
@@ -305,6 +305,21 @@ def finding_cards(attention, catalogue, matched=None, targets=None, matches=None
     return out
 
 
+BACKGROUND_SHAPES = frozenset({'review', 'subagent', 'cron'})
+
+
+def _turn_kind(shapes):
+    """``review`` when every call ran in a Hermes background review fork, ``background`` when every call
+    ran in a review, subagent or cron task, else ``user``. Any other shape (the session's own task, a
+    compaction continuation, a turn with no task id, rows recorded before the shape existed) counts as
+    the user's: better to under-label than to hide a request."""
+    if shapes == {'review'}:
+        return 'review'
+    if shapes and shapes <= BACKGROUND_SHAPES:
+        return 'background'
+    return 'user'
+
+
 def activity(events, session_id, now, context=None, marks=None):
     """This session's tool calls grouped by turn, newest turn first; previews, the request that started
     each turn and pinned findings come from ``context`` and ``marks`` when available."""
@@ -316,7 +331,10 @@ def activity(events, session_id, now, context=None, marks=None):
     for key, call in _calls(events, now).items():
         if call['session_id'] != session_id:
             continue
-        turn = turns.setdefault(call['turn_id'] or 'unknown', {'turn_id': call['turn_id'], 'calls': []})
+        # Background calls never share a group with the user's, even under one turn id (or none).
+        group = (call['turn_id'] or 'unknown', call.get('task_shape') in BACKGROUND_SHAPES)
+        turn = turns.setdefault(group, {'turn_id': call['turn_id'], 'calls': [], 'shapes': set()})
+        turn['shapes'].add(call.get('task_shape'))
         turn['calls'].append({'time': call['time'], 'tool': call['tool'], 'status': call['status'],
                               'target': previews.get(call.get('tool_call_id')), 'finding': marks.get(key)})
     ordered = []
@@ -324,8 +342,11 @@ def activity(events, session_id, now, context=None, marks=None):
         turn['calls'].sort(key=lambda c: c['time'])
         turn['started'] = turn['calls'][0]['time']
         turn['count'] = len(turn['calls'])
-        # The latest typed request at or before the turn's first call (1 s clock slack).
-        turn['request'] = next((text for stamp, text in reversed(requests) if stamp <= turn['started'] + 1), None)
+        turn['kind'] = _turn_kind(turn.pop('shapes'))
+        # The latest typed request at or before the turn's first call (1 s clock slack); a background
+        # turn answers no request of the user's.
+        turn['request'] = None if turn['kind'] != 'user' else next(
+            (text for stamp, text in reversed(requests) if stamp <= turn['started'] + 1), None)
         ordered.append(turn)
     ordered.sort(key=lambda t: t['started'], reverse=True)
     return {'session_id': session_id, 'calls': sum(t['count'] for t in ordered), 'turns': ordered[:TURN_LIMIT]}

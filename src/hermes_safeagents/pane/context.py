@@ -84,6 +84,28 @@ def code_preview(code):
     return f'{text}  (+{rest} lines)' if text and rest > 0 else text
 
 
+def operations_preview(operations):
+    """``skill_manage`` / ``memory`` send an ``operations`` list: each operation's action with its skill
+    name or memory target (and a supporting file), e.g. ``patch hermes-agent · add user``. Only those
+    keys are read, never content or old/new strings; ``op`` is the legacy name of ``action`` and is used
+    only when there is none. Secrets in these values rely on ``_short``'s pattern redaction."""
+    parts = []
+    for op in operations[:3]:
+        if not isinstance(op, dict):
+            continue
+        words = []
+        for key in ('action', 'op', 'name', 'target', 'file_path'):
+            value = op.get(key)
+            if isinstance(value, str) and value.strip() and not _sensitive(key, value) and not (key == 'op' and words):
+                words.append(value.strip())
+        if words:
+            parts.append(' '.join(words))
+    if not parts:
+        return None
+    more = len(operations) - 3
+    return _short(' · '.join(parts) + (f' (+{more} more)' if more > 0 else ''), PREVIEW_CHARS)
+
+
 def preview(tool, arguments, _depth=0):
     """One line saying what the call targeted, e.g. ``pytest -q tests/x.py`` or ``src/a.py``; None if unknown.
 
@@ -105,6 +127,9 @@ def preview(tool, arguments, _depth=0):
         parts = [preview(c.get('name'), c.get('arguments'), 1) for c in arguments['calls'][:3] if isinstance(c, dict)]
         parts = [part for part in parts if part]
         return _short(' · '.join(parts), PREVIEW_CHARS) if parts else None
+    if isinstance(arguments.get('operations'), list):
+        # Never fall through to the catch-all below: it could preview a top-level content string.
+        return operations_preview(arguments['operations'])
     for key in (PRIMARY.get(tool, ()) if isinstance(tool, str) else ()) + GENERIC:
         value = arguments.get(key)
         if isinstance(value, list) and value and all(isinstance(v, str) for v in value[:5]):

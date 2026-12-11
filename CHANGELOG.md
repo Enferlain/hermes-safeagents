@@ -6,6 +6,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Background turns in the pane (OpenSpec `pane-background-turns`): calls Hermes makes on its own, such as the skill and memory review after a turn, are shown under "Background review" (subagent and cron runs: "Background task"), never under your last message; everything else, compaction continuations included, stays under yours. Native tool rows record a text-free `task_shape` for this. `skill_manage` and `memory` calls preview their operations (`patch hermes-agent`, `add user`). The review's own arguments are never stored by Hermes, so its calls still show no target.
+
 - Security gate, step 1 (OpenSpec `gate-inventory`; hermes-safeagents-2o9.1): [docs/GATE_INVENTORY.md](docs/GATE_INVENTORY.md), a read-only inventory of the installed Hermes v0.23.6 for the gate. Each answer cites `file:line` (46 files, hashed for drift) or recorded counts, and ends as confirmed, changed or open.
   - Confirmed: dispatch order, `block` over `approve`, fail-closed hooks, plugin approvals reaching the human gate, unique `rule_key` grants.
   - Changed the design: a chat is Hermes's `conversation_id`; a message is yours only if Hermes's strong user test accepts it and it was recorded arriving from you (plugin-injected turns, hcom messages and appended context never authorize); retry notes never use `inject_message`; cron job scripts run without hooks; paths follow the terminal's directory.

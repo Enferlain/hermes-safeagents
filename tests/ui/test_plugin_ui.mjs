@@ -2048,6 +2048,25 @@ test('previews, turn requests, pinned findings and sessions render from the over
   assert.ok(c.overviewView({ ...fixture, sessions_today: undefined }), 'older backends without sessions_today still validate');
 });
 
+test('background turns are labelled, never shown under the user\'s request', () => {
+  const now = Date.now() / 1000;
+  const fixture = overviewFixture({
+    activity: { session_id: 's', calls: 3, turns: [
+      { turn_id: 'r', started: now - 30, count: 2, kind: 'review', request: null, calls: [
+        { time: now - 30, tool: 'skill_view', status: 'completed', target: null, finding: null },
+        { time: now - 20, tool: 'skill_manage', status: 'completed', target: 'patch hermes-agent', finding: null }] },
+      { turn_id: 'u', started: now - 60, count: 1, kind: 'user', request: 'Why is it slow', calls: [
+        { time: now - 60, tool: 'terminal', status: 'completed', target: 'ls', finding: null }] },
+      { turn_id: 'x', started: now - 90, count: 1, kind: '__proto__', request: 'Older', calls: [
+        { time: now - 90, tool: 'terminal', status: 'completed', target: 'pwd', finding: null }] }] },
+  });
+  const text = visibleText(overviewHarness(fixture).draw());
+  assert.match(text, /Background review/);
+  assert.match(text, /patch hermes-agent/);
+  assert.match(text, /Why is it slow/);
+  assert.match(text, /Older/, 'an unknown kind falls back to the request');
+});
+
 test('Details summary: layers card, today from the overview, fold order and honest wording', () => {
   const h = harness(); h.c.plugin.register(h.ctx);
   h.data.status.monitoring = monitoringFixture();

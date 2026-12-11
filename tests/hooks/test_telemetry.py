@@ -2,11 +2,13 @@
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 PATH = Path(__file__).resolve().parents[2] / 'src' / 'hermes_safeagents' / 'hooks' / 'telemetry.py'
 
@@ -72,6 +74,37 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(rows[1]['execution'], 'tool_returned')
             self.assertNotIn('INERT_PRIVATE', text)
             self.assertFalse(rows[1]['reviewable'])
+            self.assertEqual(rows[0]['task_shape'], 'missing')
+
+    def test_task_shape_is_text_free(self):
+        module = self.module()
+        self.assertEqual(module.task_shape('s1', 's1'), 'session')
+        self.assertEqual(module.task_shape('s1', '0f8fad5b-d9cb-469f-a165-70867728950e'), 'other')  # no task id given
+        self.assertEqual(module.task_shape('s2', 's1'), 'other')                                   # compaction continuation
+        self.assertEqual(module.task_shape('s1', 'sa-INERT_PRIVATE'), 'subagent')
+        self.assertEqual(module.task_shape('s1', 'cron:INERT_PRIVATE'), 'cron')
+        self.assertEqual(module.task_shape('s1', 's1', review=True), 'review')
+        self.assertEqual(module.task_shape('s1', None), 'missing')
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            collector = module.Telemetry(Path(tmp) / 'store')
+            collector.pre_tool_call(session_id='s1', turn_id='t', tool_call_id='c', tool_name='skill_view',
+                                    task_id='sa-INERT_PRIVATE', args={})
+            self.assertTrue(collector.flush(5))
+            text = (Path(tmp) / 'store' / 'security-events.jsonl').read_text()
+            self.assertEqual(json.loads(text)['task_shape'], 'subagent')
+            self.assertNotIn('INERT_PRIVATE', text)
+
+    def test_only_the_background_review_fork_is_review(self):
+        module = self.module()
+        fake = type(sys)('agent.turn_facade')
+        agent = type(sys)('agent')
+        for origin, expected in (('background_review', True), ('side_question', False), ('', False)):
+            fake.detached_fork_origin = lambda origin=origin: origin
+            with mock.patch.dict(sys.modules, {'agent': agent, 'agent.turn_facade': fake}):
+                self.assertIs(module._in_review_fork(), expected, origin)
+        with mock.patch.dict(sys.modules, {'agent': None, 'agent.turn_facade': None}):
+            self.assertIsNone(module._in_review_fork())   # Hermes not importable: falls back to the task id
+        self.assertEqual(module.task_shape('s1', 's1', review=None), 'session')
 
     def test_tool_identity_preserves_request_ids_and_separates_requests(self):
         module = self.module()

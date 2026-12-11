@@ -1352,6 +1352,13 @@ function layersList(layers) {
     ] })),
   ] });
 }
+// Turns Hermes ran on its own (overview kind): never shown under the user's last message.
+const TURN_KIND_LABEL = { review: 'Background review', background: 'Background task' };
+const TURN_KIND_TITLE = {
+  review: "Hermes's background skill and memory review, after your turn. Hermes does not store its arguments.",
+  background: 'A subagent or cron run, not a turn of yours.',
+};
+const turnKind = (table, kind) => (typeof kind === 'string' && Object.hasOwn(table, kind) ? table[kind] : null);
 const CALLS_PER_TURN = 8;
 // One call: [time] tool, what it targeted, then its status or the finding pinned to it.
 function callRow(call, i, layout) {
@@ -1430,7 +1437,7 @@ function turns(activity, layout, now) {
     head(Number.isInteger(activity.calls) ? activity.calls : null),
     ...activity.turns.map((turn, index) => jsxs('div', { key: turn.turn_id || index, style: { borderTop: `1px solid ${hairline}`, padding: '6px 0 4px' }, children: [
       jsxs('div', { style: { display: 'flex', justifyContent: 'space-between', columnGap: 8, marginBottom: 2, minWidth: 0 }, children: [
-        jsx('span', { title: turn.request || undefined, style: { fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: turn.request || (index === 0 ? 'Latest turn' : `Turn at ${clockTime(turn.started)}`) }),
+        jsx('span', { title: turnKind(TURN_KIND_TITLE, turn.kind) || turn.request || undefined, style: { fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: turnKind(TURN_KIND_LABEL, turn.kind) ? TONE.muted : undefined }, children: turnKind(TURN_KIND_LABEL, turn.kind) || turn.request || (index === 0 ? 'Latest turn' : `Turn at ${clockTime(turn.started)}`) }),
         jsx('span', { style: { color: TONE.off, fontSize: 11, whiteSpace: 'nowrap' }, children: `${relativeTime(turn.started, now)} · ${shown(turn.count)} call${turn.count === 1 ? '' : 's'}` }),
       ] }),
       ...turn.calls.slice(-CALLS_PER_TURN).map((call, i) => callRow(call, i, layout)),

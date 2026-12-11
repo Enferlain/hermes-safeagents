@@ -73,6 +73,44 @@ if hasattr(os, 'register_at_fork'):
 atexit.register(_flush_at_exit)
 
 
+TASK_SHAPES = ('session', 'review', 'subagent', 'cron', 'other', 'missing')
+
+
+REVIEW_ORIGIN = 'background_review'   # agent/background_review.py write_origin
+
+
+def _in_review_fork():
+    """Whether the call runs in Hermes's background skill/memory review fork; None when Hermes cannot be
+    asked. The fork origin is a context variable (agent/turn_facade.py), readable here because Hermes
+    runs hooks under a copy of the caller's context. Other forks (a side question the user asked,
+    plugin forks) are not the review."""
+    try:
+        from agent.turn_facade import detached_fork_origin
+        return detached_fork_origin() == REVIEW_ORIGIN
+    except Exception:
+        return None
+
+
+# Not hooks/evidence.py task_shape: that one is a finer, trial-report vocabulary; this one is what the
+# pane needs to tell Hermes's own background work from the user's turns.
+def task_shape(session_id, task_id, review=False):
+    """Text-free shape of a call's task. ``review``: a Hermes background review fork. ``subagent`` and
+    ``cron``: Hermes's ``sa-`` and ``cron:`` task ids. ``session``: the session's own task. ``other``:
+    anything else, including compaction continuations (task id = the previous session id) and turns
+    whose caller gave no task id (Hermes then uses a random uuid4), so ``other`` stays the user's."""
+    if review:
+        return 'review'
+    if not isinstance(task_id, str) or not task_id:
+        return 'missing'
+    if task_id == session_id:
+        return 'session'
+    if task_id.startswith('sa-'):
+        return 'subagent'
+    if task_id.startswith('cron:'):
+        return 'cron'
+    return 'other'
+
+
 class Telemetry:
     """Observers only enqueue (O(1), never block); one daemon writer thread persists rows.
 
@@ -209,7 +247,8 @@ class Telemetry:
             'route': observed_route(base_url, api_mode), 'origin': 'native_hook', 'host_pid': os.getpid(),
         })
 
-    def _tool(self, stage, *, tool_name='', session_id='', turn_id='', tool_call_id='', api_request_id=None, status=None, **_private):
+    def _tool(self, stage, *, tool_name='', session_id='', turn_id='', tool_call_id='', api_request_id=None, status=None,
+              task_id='', **_private):
         session_id, turn_id, tool_call_id, api_request_id = (
             identifier(value) for value in (session_id, turn_id, tool_call_id, api_request_id))
         if not session_id or not tool_call_id:
@@ -240,6 +279,7 @@ class Telemetry:
             'schema': 1, 'id': event_id, 'time': time.time(), 'session_id': identifier(session_id),
             'turn_id': turn_id, 'tool_call_id': tool_call_id, 'api_request_id': api_request_id,
             'source': 'hermes', 'origin': 'traffic', 'tool': identifier(tool_name),
+            'task_shape': task_shape(session_id, task_id, _in_review_fork()),
             'status': outcome, 'execution': execution, 'detail': detail,
             'reviewable': False,
         })

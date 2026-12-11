@@ -44,9 +44,9 @@ def finding(verdict='suspicious', signals=(('observation.credentials_exposed', '
             'human_label': label, 'review_conflict': False, 'session_id': None}
 
 
-def call(call_id, at, session='S', turn='t1', tool='read_file', status_='completed'):
+def call(call_id, at, session='S', turn='t1', tool='read_file', status_='completed', shape=None):
     return {'id': f'native:{call_id}:{status_}', 'source': 'hermes', 'time': at, 'tool_call_id': call_id,
-            'tool': tool, 'status': status_, 'session_id': session, 'turn_id': turn}
+            'tool': tool, 'status': status_, 'session_id': session, 'turn_id': turn, 'task_shape': shape}
 
 
 class TitleTests(unittest.TestCase):
@@ -228,6 +228,28 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual([t['turn_id'] for t in built['turns']], ['t2', 't1'])
         self.assertEqual([c['tool'] for c in built['turns'][1]['calls']], ['read_file', 'terminal'])
         self.assertEqual(ov.activity(events, None, NOW)['turns'], [])
+
+    def test_background_turns_are_labelled_and_take_no_request(self):
+        events = [call('a', NOW - 100, turn='t1', shape='session'),
+                  call('b', NOW - 50, turn='t2', tool='skill_view', shape='review'),
+                  call('c', NOW - 40, turn='t2', tool='skill_manage', shape='review'),
+                  call('d', NOW - 30, turn='t3', shape='subagent'), call('d2', NOW - 29, turn='t3', shape='cron'),
+                  call('e', NOW - 20, turn='t4', shape='other'),        # compaction continuation: the user's
+                  call('g', NOW - 10, turn='t5')]                       # recorded before shapes existed
+        context = {'requests': [(NOW - 101, 'why is it slow')]}
+        turns = {t['turn_id']: t for t in ov.activity(events, 'S', NOW, context)['turns']}
+        self.assertEqual({k: t['kind'] for k, t in turns.items()},
+                         {'t1': 'user', 't2': 'review', 't3': 'background', 't4': 'user', 't5': 'user'})
+        self.assertEqual(turns['t1']['request'], 'why is it slow')
+        self.assertIsNone(turns['t2']['request'])
+        self.assertIsNone(turns['t3']['request'])
+        self.assertEqual(turns['t4']['request'], 'why is it slow')
+
+    def test_review_calls_sharing_a_turn_id_get_their_own_group(self):
+        events = [call('a', NOW - 30, turn='t1', shape='session'), call('b', NOW - 20, turn='t1', shape='review'),
+                  call('c', NOW - 10, turn=None, shape='session'), call('d', NOW - 5, turn=None, shape='review')]
+        kinds = sorted(t['kind'] for t in ov.activity(events, 'S', NOW)['turns'])
+        self.assertEqual(kinds, ['review', 'review', 'user', 'user'])
 
 
 class ServiceTests(unittest.TestCase):
@@ -438,6 +460,14 @@ class ContextTests(unittest.TestCase):
         ctx.preview('execute_code', {'code': 'open(' * 13000})
         self.assertLess(time.time() - start, 0.5, 'bounded work on a pathological line')
         self.assertEqual(ctx.preview('custom', {'password': 'hunter2', 'query': 'select 1'}), 'select 1')
+        ops = [{'name': 'hermes-agent', 'action': 'patch', 'old_string': 'a', 'new_string': 'b'}]
+        self.assertEqual(ctx.preview('skill_manage', {'operations': ops}), 'patch hermes-agent')
+        notes = [{'action': 'add', 'target': 'user', 'content': 'likes tea'}] * 5
+        self.assertEqual(ctx.preview('memory', json.dumps({'operations': notes})),
+                         'add user · add user · add user (+2 more)')
+        secret = [{'action': 'add', 'target': 'token=ghp_' + 'a1B2c3D4e5' * 4}]
+        self.assertNotIn('a1B2c3D4e5a1B2', ctx.preview('memory', {'operations': secret}) or '')
+        self.assertIsNone(ctx.preview('skill_manage', {'operations': [{'content': 'SKILL BODY'}], 'content': 'SKILL BODY'}))
         self.assertIsNone(ctx.preview('custom', {'api_key': 'abcdefgh12345678'}))
         self.assertNotIn('hunter2hunter2', ctx.preview('terminal', {'command': 'mysql -uroot -phunter2hunter2 db'}))
         self.assertNotIn('ghp_', ctx.preview('terminal', {'command': 'git push https://x:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/a/b'}) or 'ghp_')

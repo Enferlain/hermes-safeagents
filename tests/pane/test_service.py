@@ -531,6 +531,15 @@ class SecurityTests(unittest.TestCase):
             self.assertIsNone(event['turn_id'])
             self.assertFalse(event['inspectable'])
 
+    def test_native_task_shape_passes_only_known_values(self):
+        client = self.client()
+        for shape, expected in (('review', 'review'), ('session', 'session'), ('sa-private-task', None), (None, None)):
+            row = dict(id=self.capture()['id'], time=1, status='completed', execution='tool_returned',
+                       session_id='session/valid', tool_call_id='c', turn_id='t', tool='skill_view', task_shape=shape)
+            self.write('security-events.jsonl', [row])
+            event = client.get('/events?session_id=session/valid').json()['events'][0]
+            self.assertEqual(event.get('task_shape'), expected)
+
     def test_no_store_on_success_and_all_error_paths(self):
         client = self.client()
         for response in (client.get('/events'), client.get('/events?limit=0'),

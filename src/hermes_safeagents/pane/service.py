@@ -36,6 +36,7 @@ except ImportError:
 
 
 _SIBLING_LOCK = threading.Lock()
+TASK_SHAPES = ('session', 'review', 'subagent', 'cron', 'other', 'missing')   # hooks/telemetry.py task_shape
 
 
 def journal_id(path_hash, index, row):
@@ -1027,6 +1028,7 @@ class SecurityService:
                 events.append({'id': cid, 'time': row['time'], 'session_id': identifier(row.get('session_id')),
                                'turn_id': identifier(row.get('turn_id')), 'tool_call_id': identifier(row.get('tool_call_id')),
                                'api_request_id': identifier(row.get('api_request_id')),
+                               'task_shape': row.get('task_shape') if row.get('task_shape') in TASK_SHAPES else None,
                                'origin': 'traffic', 'source': 'hermes', 'status': status,
                                'execution': execution,
                                'tool': identifier(row.get('tool')), 'scores': [],
