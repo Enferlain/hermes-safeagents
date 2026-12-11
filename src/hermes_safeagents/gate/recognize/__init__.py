@@ -39,6 +39,12 @@ def recognize(tool: str, args, ctx: Context) -> F.Facts:
         return F.unrecognized('', 'no tool name')
     if not isinstance(args, dict):
         return F.unrecognized(tool, 'arguments are not an object')
+    device = args.get('device')
+    if device not in (None, '', 'agent'):
+        # Hermes runs a device="user" call on the user's computer through the Desktop app
+        # (tools/user_device): paths, git state and the shell there are not this machine's.
+        return F.Facts(tool=tool, unknown=('runs on the user\'s computer, not this machine',),
+                       action=f'call {tool} on the user\'s computer').classified()
     handler = files.HANDLERS.get(tool) or terminal.HANDLERS.get(tool) or tools.HANDLERS.get(tool) or tools.by_prefix(tool)
     if handler is None:
         return F.unrecognized(tool, f'no recognizer for {tool}')

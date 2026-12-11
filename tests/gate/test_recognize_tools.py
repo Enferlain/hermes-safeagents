@@ -75,5 +75,18 @@ class ToolRecognitionTests(unittest.TestCase):
         self.assertEqual(facts('browser_cdp', {'method': 'Input.dispatchMouseEvent', 'params': {}}).state, F.UNKNOWN)
 
 
+
+class DeviceTests(unittest.TestCase):
+    def test_calls_on_the_users_computer_have_unknown_effects(self):
+        from gate._load import gate as load
+        rec, facts = load('recognize'), load('facts')
+        for tool, args in (('terminal', {'command': 'ls', 'device': 'user'}),
+                           ('read_file', {'path': 'notes.txt', 'device': 'user'})):
+            with self.subTest(tool=tool):
+                result = rec.recognize(tool, args, rec.Context(task_id='t'))
+                self.assertTrue(result.unknown)
+                self.assertNotEqual(result.cls, facts.ROUTINE)
+
+
 if __name__ == '__main__':
     unittest.main()

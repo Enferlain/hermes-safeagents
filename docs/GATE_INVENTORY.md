@@ -264,64 +264,81 @@ Current settings (`~/.hermes/config.yaml`, approval keys only): `mode: smart`, `
 
 **Consequence: changed.** Freshness of owner input can be confirmed only for nested calls, so direct calls get no authorization from grants (fail closed; step 2 records how often). Gateway injection is handled by the opt-in rule, not a per-message flag.
 
+## 15. Re-check after the 2026-12-11 Hermes rebuild
+
+The gateway now runs a rebuilt Hermes (same 2026.9.24 label; package `/nix/store/s7n1azm…-hermes-agent-0.0.0`). The gate's drift check flagged 24 of the cited files, six of them approval-related, so prompting was off until this re-check. Each changed file was diffed against the build above; line references elsewhere in this document point at the earlier build for these files.
+
+| Change | Files | Consequence |
+|---|---|---|
+| Presence also drops for an API-server turn with no one able to answer (`is_api_turn_without_approver`) | `approval/gate.py`, `approval/context.py` | Confirmed: only narrows when Hermes asks; the gate reads `_presence` |
+| The approvals config read returns `FailedConfigRead` when `config.yaml` cannot be parsed | `approval/context.py` | Confirmed: `approvers` falls back to Hermes's default, which the gateway answerer rule already refuses |
+| New `on_tool_start` observer hook after authorization; hook errors and timeouts name the owning plugin | `hermes_cli/plugins.py`, `hermes_cli/plugins_dispatch.py`, `tools/calls.py`, `agent/tool_executor.py`, `agent/shell_hooks.py` | Confirmed: `pre_tool_call` order, fail-closed timeouts and `copy_context` unchanged |
+| **`device="user"` runs a terminal or file tool on the user's computer** through the Desktop app's "Execution on this computer", behind Hermes's own consent card | `tools/calls.py`, `tools/user_device/dispatch.py`, `tools/terminal_tool.py`, `terminal_backends/lifecycle.py` | **Changed:** the gate gives such calls unknown effects (paths and git state are not this machine's) |
+| MCP server leaves out tools in `agent.disabled_toolsets` | `agent/transports/hermes_tools_mcp_server.py` | Confirmed: still `handle_function_call` with no ids |
+| Unrelated to the gate: finite-turn process holds, worktree config key, review fork voice settings (origin label unchanged), compression feedback, cache scope host, schema DDL, CLI main, cron script path check, tool-search scoring, dangerous-pattern wording | the other changed files | No change |
+
+Every bridge function was called on the new build with its fail-closed fallback disabled; all returned real values.
+
+**Consequence: confirmed, with one change** (user-device calls). The cited-files table below is re-baselined to the new build.
+
 ## Cited files
 
 After a Hermes update, compare these hashes against the new store path; any changed file means its sections need re-checking.
 
-
 | File | sha256 |
 |---|---|
-| `agent/background_review.py` | `7d776b1e74483edd112c6eec8c1c33934e6ed990e37ae3e40dda2558a1d6b510` |
-| `agent/conversation_compression.py` | `4b5f74e754838c2ef4ad35fed8b68270f95c2e3a0f30f5051c8b7df12da49c6b` |
+| `agent/agent_init.py` | `033eebbbc3e36406a7777962f4550fe66be92d0fce28e4cb4812ebbfd808fe5e` |
+| `agent/background_review.py` | `c777bff1b21feb8450b3bd22b49fb24125a47619db921c26d23902b55457ac55` |
+| `agent/conversation_compression.py` | `b413a337de89266fcf66e8e0bf0d4e7b6f6f857f056e1e79dd2e2d77e2c98b03` |
 | `agent/conversation_compression_scaffolding.py` | `de753648631d9a7c03798513f251b697448c51a9151e54f618ae34c4ede97978` |
 | `agent/outbound_webhooks.py` | `c8686f75f1da38a0d7ee6aafcab2c44f16ed5351fcfcb086b9c72463e1e03180` |
 | `agent/prompt_builder.py` | `0640e45296e2e3b5500ddba57c81e5cc604a99500dc97983cbbdadd021d2cfb3` |
-| `agent/prompt_cache_scope.py` | `8ba9bc17a56e6add4b9bca1e1fcef3c61e7dd57a2c8b5926a8619537d73751cb` |
-| `agent/session_worktrees.py` | `06ac111f5e37b6a10f303c6fad75352cd242bc1959c9139b1b75428133faff37` |
-| `agent/shell_hooks.py` | `cf026aacf10332e7fade40e61914be0128fd986a2f7c219c5b74dd8960de1bc7` |
+| `agent/prompt_cache_scope.py` | `cd64e30e93a874dc0623e3628ad7b0c562885c3cebdb213ea4d141f11a25028f` |
+| `agent/session_worktrees.py` | `6a742cbe6c54e97079f832e824359fab2b8c88424a416d45bbe561182ac56a3d` |
+| `agent/shell_hooks.py` | `ccdcab76ecb47afeaa9a47728ce2ac2eadd7509a4ee878c4b2a17ceda64848b7` |
 | `agent/subagents/spawn.py` | `d1659510f871f5bd44c39e9e39c98a232d40152877f324e7fe3ad94cc93524e9` |
 | `agent/tool_dispatch_helpers.py` | `30d918cf3e6640453f8670f677b2edb3605ff91c3dbcead0e946fe4f6d10bc84` |
-| `agent/tool_executor.py` | `872a3be251e0095423c76760cf408732357d44a6972f94015c871284469be1b6` |
-| `agent/transports/hermes_tools_mcp_server.py` | `b8010b86dd65dc817ac64ef34d7cf9eb1a00341b961b16f6c449240c3285b629` |
-| `agent/turn_context.py` | `b1378fd7313d5cb198bf86190d966a11057bb0266090f3dcc78d39444363d378` |
-| `approval/context.py` | `86b2502b3350cd4a378e35b1640f60e02195c764b031aeb2497d4a5b73a12239` |
+| `agent/tool_executor.py` | `d37d828466a1a6307860a97bcd2da6e518f0dea0f51f84536533ca0c708fa2e0` |
+| `agent/transports/hermes_tools_mcp_server.py` | `372b23a71e05b017330a8c4e499aa13474a7b4713f55f4369329b0ce54dd4830` |
+| `agent/turn_api_request.py` | `d091321394290e6bd2cfa309e3e41cb5ff1b62a10d86d46b3612d4cebfd72132` |
+| `agent/turn_context.py` | `d43a1fb703cdec05b25cf6ab6c7bede86f1bd6d4971658ec513665f207c4dd70` |
+| `agent/turn_facade.py` | `bec4e0afa034a8c872112ca3d5c95ebead37084b9f2af2cbcf4e477237e46e05` |
+| `approval/context.py` | `bb6b8bab6c6f5d1c1090f63170d7c5c569e3d06373287e08794f2a2c92f02ef6` |
 | `approval/detection/parser_budget.py` | `79e0b3f4ef74b7f6088fb54e8b36600b6a3efdfca8b4fa71a4dbd1a57d1aa62b` |
-| `approval/detection/patterns.py` | `d0dafe8501bfc4eef65d610295674aecde966ebb91b0f9fbed58932a477e180a` |
+| `approval/detection/patterns.py` | `a92525ae0edaa35e44f48b309d5461af7ead3b5763b21027fd67a2e62cabbaf3` |
 | `approval/detection/remote_vcs.py` | `fc3b0a0b73194d3072619142ed952dd09ed84d33c91dec85a3fbd84ec5735a0c` |
 | `approval/detection/self_repo_guard.py` | `e630e71ec276173c8ab0eb95df3f9c1fcdc8c5d4bd6e0f18cd3640a316543030` |
-| `approval/gate.py` | `bba2e9366fddc7916b1a22dd8a30a8df008613770479f9c9b7af771576479a25` |
+| `approval/gate.py` | `f07adbb454b381626272b0d2b7a1f3478378ea1e792fd884cef5a15fb455ffd5` |
 | `approval/gateway_wait.py` | `489f35e42db3a96937793e2dbea142ebe2dc4944210dcde22778b4d397fc9fc9` |
 | `approval/prompt.py` | `13801596ddfc1c95094ac3ff6e9ad76b7012e95d671e9b393c5d8606c0ad1d7f` |
 | `approval/smart.py` | `9da68ba7ae055bc2e5aefb9cc862423e9a6d1fd915d0e70322cc73bf94d46799` |
 | `approval/threat_patterns.py` | `2339e0c9d0427b157cb37272b68fc674184fc8267db199aced2cc6464c3bd4dd` |
-| `cron/job_definition.py` | `0a529d8223fd44059059c2dc9a5af96eaa466c7b0e2e72bfba5f8992b2930948` |
-| `cron/scheduler_script.py` | `cc439ca80396956a960494640dd72bd7974fd6ef5c6ed5d1a6e8c4c2f9941c31` |
+| `cron/execution_identity.py` | `d0e7a2bb5b7383a30761c102662b271184c2d6935d8dfd03ad7db3449b9c7699` |
+| `cron/job_definition.py` | `4734388d4b6898963a2a310a5a6019f1bd8e5bffd5c9327ed0816f353bfb2869` |
+| `cron/scheduler_script.py` | `31acc16eb9b343a25693ace05f5ed12c8c7b3f4baaa2550271f4619177105fd2` |
 | `cron/scheduler_tick.py` | `3459ef73bb0eb287ec3edd2eeb3fd8bf7619b9329412a150c03bc2ec15b72b54` |
+| `gateway/approval_actor.py` | `9cab7ff5192db407ed8e95302142338277918351d5ba9cd16ed450504ecb6ed5` |
 | `gateway/platform_registry.py` | `73eb5e8f8575bc5a187e2059d208ec01f5d2a6aeea0325ddaa0c43055d81772c` |
+| `gateway/run_inbound_consumer.py` | `792de0590d946b1dc1b3232af0e00c53988ba5cd1bee44b28195326e71a58489` |
+| `gateway/run_inbound_hooks.py` | `af7d3770dbb0e8d0c0d0e264da4ae5c3a8791604b3f6c800a4230013c8d147ea` |
 | `gateway/run_plugin_injection.py` | `8d321b12c8b046fcfff8d105f40a29aa1c38d31c34051f5d1d3a5a151dfba99b` |
 | `gateway/session_context.py` | `3f4a3f71cd5fab41901c3c163b8dd74c9464158808fbb25f5e0d849d77c1bf84` |
-| `gateway/session_finite.py` | `cf32ec698aa12ee5e73ebe2d2208780f95590e24bbf35993ab2d5d6632a42723` |
-| `hermes_cli/main.py` | `5cbc76e72398637f402d7edab8c00c4a4495a1dcf2253b8dfe6da289da7d9c15` |
+| `gateway/session_finite.py` | `db04e9d5391d8fb3ded04c51e0f6f0aea51273dfc8dc02e2dd59b27b88c767b5` |
+| `hermes_cli/main.py` | `f2e6cfa74592e97b9ca668c13b8280194bc58647e75ed70b3efcb958b8c85c8c` |
 | `hermes_cli/middleware.py` | `1fe2e27888aab268f5938b3efc33cb70cd137443c6dea1587c37bdb370b66a2d` |
-| `hermes_cli/plugins.py` | `553a062f27d1c374ad9858835d30c43b9c552358d1e7995bd50df6797f07468b` |
-| `hermes_cli/plugins_dispatch.py` | `33d01cbb167c1a08fcca9dba0d867f92062bc790b7a0b7957fa9f03dafcd091e` |
+| `hermes_cli/plugins.py` | `5c51939dabb8af574a9d29e189aba7962a97628e208139e9f8fdb0a1b570b95d` |
+| `hermes_cli/plugins_dispatch.py` | `3232ca1e3b2cab72b8928e42fa71a966b1cd353c152b67b21f30e8315589ab61` |
 | `hermes_cli/plugins_injection.py` | `f39c417f10ac7824b1e54459af0aae15123f105400d02394230fb044e36a1ab1` |
-| `persistence/sqlite/_schema_ddl.py` | `d09bc69d61610ac948fcda0f6edaf18ddf1545997b05a2c31267ae599403e4fa` |
+| `persistence/sqlite/_schema_ddl.py` | `c2ca7323966681822b6e8db41a8d409303d16ad5bf2e8ec7fa3dc2972d336d37` |
 | `session_rules/turns.py` | `e391d8f7568fd34d1185e1f9bebc1025cbdafac6d3768d755d34c18cc037eab3` |
+| `terminal_backends/lifecycle.py` | `3a1ef6af1b8240a6ba92af833396e8339f3b95f1eec5ebd9c99f0ec6bc47e8cc` |
 | `tools/approval.py` | `1366c3ead4dbb2f7489cb1381dff74c04cdf505e2c373b89710be9045cf52d56` |
-| `tools/calls.py` | `a610ed8553f103a6dee249a6d9587add6d4e68191584ff88d0533b52402d734c` |
+| `tools/calls.py` | `e76bc5b95d1b50adf5a0631298113eb9a0f29a5d39a70b9c73c4debff24369a9` |
 | `tools/code_execution_rpc.py` | `341ac1f7ca092095f8fbe8c7d173e1a7967cc4c0da219b4f7e850109a4d59db7` |
 | `tools/connectors/dispatch.py` | `72427ea209a00a327ecb613ed4326363f75081a38d5f5dbcbfaa7952803e3b1d` |
 | `tools/connectors/gateway/names.py` | `167a01594aa34929918b23ba97606d97fcbd75ad44ccf025800fde0b13c8c3cb` |
 | `tools/registry.py` | `6589558de2ccc474d7668315ba98f121f5084ec7ff504b61e6ab96c16c856942` |
-| `tools/terminal_tool.py` | `e0a8526f115b81c7eed335697271f1da050e0440fcf849cdafacda2eb441d159` |
-| `tools/tool_search_catalog.py` | `53dd8205fb330d8265162d87bb1cfd3260f8ba4622ed2064c460b916c624ce26` |
+| `tools/terminal_tool.py` | `3e3bac60cfa772cca717aaef52eb1897a386014a5d5aeb688cb88a95d5411bc4` |
+| `tools/tool_search_catalog.py` | `aeece26e6c04b25c38c31297d9f6cce6fa50fae10d068ad63c94bc3452e8418d` |
+| `tools/user_device/dispatch.py` | `851b8f58e7487f0f1d56587d329faae5812bab5f363e4d0eef9b263f801f5930` |
 | `tui_gateway/plugin_inject.py` | `c465da847f6a79f110c362842ac06c351472d240eb871f9631ca140caea9e087` |
-| `gateway/approval_actor.py` | `9cab7ff5192db407ed8e95302142338277918351d5ba9cd16ed450504ecb6ed5` |
-| `gateway/run_inbound_hooks.py` | `af7d3770dbb0e8d0c0d0e264da4ae5c3a8791604b3f6c800a4230013c8d147ea` |
-| `gateway/run_inbound_consumer.py` | `792de0590d946b1dc1b3232af0e00c53988ba5cd1bee44b28195326e71a58489` |
-| `agent/turn_api_request.py` | `d091321394290e6bd2cfa309e3e41cb5ff1b62a10d86d46b3612d4cebfd72132` |
-| `agent/agent_init.py` | `0440166c51a2692eae3f5d32daf7698a5aa1c773c4fd29661d52f89336d6b821` |
-| `agent/turn_facade.py` | `3004cba9a6715a25d8abca35a615da191a8205f9172a0f22dabc66222ada6232` |
-| `cron/execution_identity.py` | `d0e7a2bb5b7383a30761c102662b271184c2d6935d8dfd03ad7db3449b9c7699` |
-| `terminal_backends/lifecycle.py` | `cc091e0014b321a2d09841c0c980558b2c33ccc50d79116192f925d129693b9f` |
