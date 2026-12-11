@@ -37,6 +37,19 @@ ENV_FLAGS = {'-i', '--ignore-environment', '-0', '--null', '-v', '--debug', '-'}
 HEREDOC = '__HSA_HEREDOC_{}__'
 _SUBSTITUTION = re.compile(r'\$\(|`|<\(|>\(')
 _BODY_SUBSTITUTION = re.compile(r'\$\(|`')
+# Any ${var@op} transformation (@P decodes escapes, then runs substitution), and the prompt variables
+# as substrings (printf -vPS4 ...): over-flagging only costs a prompt.
+_PROMPT_EXPANSION = re.compile(r'\$\{[^}]*@|PS[0-4]|PROMPT_COMMAND')
+
+
+def _prompt_expansion(command: str) -> bool:
+    """Checked on the text as written, without quotes and backslashes, and with escapes decoded
+    (``\\x50`` is ``P``), as Hermes's own scan does."""
+    try:
+        decoded = command.encode('utf-8', 'surrogateescape').decode('unicode_escape', 'ignore')
+    except Exception:  # noqa: BLE001 - an undecodable command is checked as written
+        decoded = command
+    return any(_PROMPT_EXPANSION.search(text) for text in (command, re.sub(r'[\'"\\]', '', command), decoded))
 
 
 @dataclass
@@ -193,6 +206,10 @@ def decode(command: str, cwd: Path | None, depth: int = 0, budget=None) -> Decod
         return result
     if depth == 0:
         _signals(command, result)
+    if _prompt_expansion(command):
+        # ${var@P} and the prompt variables decode escapes (\140 is a backtick) and then run command
+        # substitution, so the text that runs is not the text here (Hermes's own scan treats it the same).
+        result.unknown.append('prompt expansion can run hidden commands')
     try:
         text, heredocs, unknown = _prepare(command, budget)
         result.unknown.extend(unknown)

@@ -81,7 +81,12 @@ class DeviceTests(unittest.TestCase):
         from gate._load import gate as load
         rec, facts = load('recognize'), load('facts')
         for tool, args in (('terminal', {'command': 'ls', 'device': 'user'}),
-                           ('read_file', {'path': 'notes.txt', 'device': 'user'})):
+                           ('read_file', {'path': 'notes.txt', 'device': 'user'}),
+                           ('write_file', {'path': 'notes.txt', 'content': 'x', 'device': 'user'}),
+                           ('patch', {'path': 'notes.txt', 'old_string': 'a', 'new_string': 'b', 'device': 'user'}),
+                           ('search_files', {'pattern': 'x', 'device': 'user'}),
+                           ('computer_use', {'action': 'screenshot', 'device': 'user'}),
+                           ('terminal', {'command': 'ls', 'device': 'User'})):
             with self.subTest(tool=tool):
                 result = rec.recognize(tool, args, rec.Context(task_id='t'))
                 self.assertTrue(result.unknown)

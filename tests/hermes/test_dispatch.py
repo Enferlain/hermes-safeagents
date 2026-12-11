@@ -217,6 +217,21 @@ class DispatchTests(unittest.TestCase):
             self.mcp('prompt')   # the MCP server passes no ids at all
             self.assertEqual(self.ran, [])
 
+    def test_the_running_hermes_is_the_build_the_hashes_describe(self):
+        from gate._load import gate
+        self.assertEqual(gate('drift').check(), [], 'a pass here is tied to the re-checked build')
+
+    def test_missing_tool_call_id_matches_no_once(self):
+        facts = self.F.Facts(tool=PROBE, effects=(self.F.Effect(*OUTCOMES['prompt']),), action='probe prompt').classified()
+        once = self.A.once_grant(self.A.Scope('chat-1', 'task-1', True), self.F.effect_digest(facts, {'outcome': 'prompt'}),
+                                 'o1', 0.0, 'probe')
+        self.gate.store.add_grant(once)
+        with mock.patch.object(self.B, 'pending_owner_input', return_value=False):
+            self.direct('prompt', tool_call_id='')
+            self.assertEqual(self.ran, [])
+            self.direct('prompt', tool_call_id='with-id')
+        self.assertEqual(self.ran, ['prompt'])
+
     def test_a_tool_that_raises_leaves_the_gate_working(self):
         result = self.direct('raise')
         self.assertIn('probe failure', result)
@@ -253,6 +268,65 @@ class DispatchTests(unittest.TestCase):
         thread, source = seen[0]
         self.assertNotEqual(thread, threading.main_thread().name)
         self.assertEqual(source, 'desktop')
+
+    def executor(self, outcome, call_id):
+        """Hermes's executor authorization step (agent/tool_executor._dispatch_authorized_once): scope,
+        plugin hooks, guardrails, then the one real dispatch, which this records instead of running."""
+        from agent import tool_executor
+        agent = SimpleNamespace(session_id='sess-1', _current_turn_id='u1', _current_api_request_id='r1',
+                                _inherited_conversation_id='chat-1',
+                                _tool_guardrails=SimpleNamespace(before_call=lambda *a: SimpleNamespace(allows_execution=True)))
+        state = tool_executor._ManagedToolResult(result=None, args={}, middleware_trace=[], blocked=False, dispatched=False)
+        ref = tool_executor._ToolCallRef(PROBE, {'outcome': outcome}, 'task-1', call_id, [])
+        executed = []
+        import agent.terminal_approval_batch as batch   # called right before the real dispatch
+        with mock.patch.object(tool_executor, '_emit_terminal_post_tool_call'), \
+                mock.patch.object(batch, 'prepare_current_terminal', side_effect=lambda _ref: executed.append('dispatch')):
+            try:
+                result = tool_executor._dispatch_authorized_once(
+                    agent, state, ref, execute=lambda *a, **k: executed.append('execute') or '{}', scope_block=None,
+                    display_index=None, begin_execution=None, authorization_gate=None)
+            except Exception:
+                if 'dispatch' not in executed:   # only past authorization may the stub agent fall short
+                    raise
+                result = None
+        return result, state, executed
+
+    def test_executor_loop_does_not_dispatch_a_blocked_or_denied_call(self):
+        result, state, executed = self.executor('block', 'ex-block')
+        self.assertIn('you said not to', result)
+        self.assertEqual((state.blocked, executed), (True, []))
+        result, state, executed = self.executor('prompt', 'ex-nosurface')
+        self.assertIn("can't be asked here", result)
+        self.assertEqual(executed, [])
+        for choice in ('deny', 'timeout'):
+            with self.subTest(choice=choice):
+                self.ask(choice)
+                result, state, executed = self.executor('prompt', f'ex-{choice}')
+                self.assertTrue(state.blocked)
+                self.assertEqual(executed, [])
+        self.ask('once')
+        _result, state, executed = self.executor('prompt', 'ex-once')
+        self.assertFalse(state.blocked)
+        self.assertEqual(executed[:1], ['dispatch'], 'an approved call goes on to dispatch')
+        self.assertEqual(self.ran, [])
+
+    def test_real_recognition_end_to_end(self):
+        """Without the stub: the gate's own recognizers on real terminal calls through Hermes's dispatch."""
+        import tempfile
+        from tools.calls import handle_function_call
+        self.recognize_patch.stop()
+        self.addCleanup(self.recognize_patch.start)
+        keep = Path(tempfile.mkdtemp(dir=os.environ.get('TMPDIR')))
+        (keep / 'file.txt').write_text('x')
+        rules = dict(self.gate.store.load().rules, never=[{'operation': 'file.delete', 'target': str(keep)}])
+        self.gate.store.write('rules', rules)
+        for name, args in (('never rule', {'command': f'rm -rf {keep}', 'workdir': str(keep.parent)}),
+                           ('user device', {'command': f'rm -rf {keep}', 'device': 'user'})):
+            with self.subTest(name):
+                result = handle_function_call('terminal', args, **{**self.IDS, 'tool_call_id': f'real-{len(name)}'})
+                self.assertIn('Not run', result)
+                self.assertTrue((keep / 'file.txt').exists(), 'the command never ran')
 
     def test_executor_path_asks_the_gate_with_the_agents_identity(self):
         from agent import tool_executor

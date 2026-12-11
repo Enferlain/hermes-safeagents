@@ -1,14 +1,12 @@
-# scripts/check.py --suite hermes (2026-12-11T10:52:58Z); Hermes package: s7n1azmw3fg8754g0yp512bc88lxcax2-hermes-agent-0.0.0
-=== hermes ===
-test_a_tool_that_raises_leaves_the_gate_working (hermes.test_dispatch.DispatchTests.test_a_tool_that_raises_leaves_the_gate_working) ... Tool hsa_probe dispatch error: probe failure
-test_an_exception_inside_hermes_dispatcher_lets_the_tool_run (hermes.test_dispatch.DispatchTests.test_an_exception_inside_hermes_dispatcher_lets_the_tool_run)
+# scripts/check.py --suite hermes (2026-12-11T11:09:55Z); Hermes package: s7n1azmw3fg8754g0yp512bc88lxcax2-hermes-agent-0.0.0 (drift check empty: asserted by the suite)
+Recorded Hermes behaviour, not the gate's: tools/calls.py and agent/tool_executor.py catch an ... ok
 test_approve_deny_and_timeout_do_not_run_once_runs (hermes.test_dispatch.DispatchTests.test_approve_deny_and_timeout_do_not_run_once_runs) ... ok
-test_block_stops_the_tool_and_returns_the_message_on_every_path (hermes.test_dispatch.DispatchTests.test_block_stops_the_tool_and_returns_the_message_on_every_path) ... [12/11/26 11:53:02] INFO     check_fn _a2a_tools_available       registry.py:486
 test_bridge_predicates_read_the_callers_context_on_the_hook_worker (hermes.test_dispatch.DispatchTests.test_bridge_predicates_read_the_callers_context_on_the_hook_worker) ... ok
+test_executor_loop_does_not_dispatch_a_blocked_or_denied_call (hermes.test_dispatch.DispatchTests.test_executor_loop_does_not_dispatch_a_blocked_or_denied_call) ... ok
 test_executor_path_asks_the_gate_with_the_agents_identity (hermes.test_dispatch.DispatchTests.test_executor_path_asks_the_gate_with_the_agents_identity) ... ok
-test_missing_ids_never_relax (hermes.test_dispatch.DispatchTests.test_missing_ids_never_relax) ...                     INFO     hermes-tools MCP     hermes_tools_mcp_server.py:145
-test_no_approval_surface_blocks_on_every_path (hermes.test_dispatch.DispatchTests.test_no_approval_surface_blocks_on_every_path) ...                     INFO     hermes-tools MCP     hermes_tools_mcp_server.py:145
-test_routine_runs_on_every_path (hermes.test_dispatch.DispatchTests.test_routine_runs_on_every_path) ...                     INFO     hermes-tools MCP     hermes_tools_mcp_server.py:145
-Ran 9 tests in 4.439s
+test_missing_tool_call_id_matches_no_once (hermes.test_dispatch.DispatchTests.test_missing_tool_call_id_matches_no_once) ... ok
+Without the stub: the gate's own recognizers on real terminal calls through Hermes's dispatch. ... ok
+test_the_running_hermes_is_the_build_the_hashes_describe (hermes.test_dispatch.DispatchTests.test_the_running_hermes_is_the_build_the_hashes_describe) ... ok
+Ran 13 tests in 4.455s
 OK
 All selected suites passed. No real-model or CUDA integration was run.

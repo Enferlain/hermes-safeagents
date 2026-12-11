@@ -20,7 +20,7 @@ def hermes_python():
     `hermes` launcher on PATH runs (a Nix wrapper naming its ``…-hermes-agent-env``)."""
     explicit = os.environ.get('HERMES_SAFEAGENTS_HERMES_PYTHON')
     if explicit:
-        return explicit
+        return explicit if os.access(explicit, os.X_OK) else None
     launcher = shutil.which('hermes')
     if not launcher:
         return None
@@ -29,7 +29,8 @@ def hermes_python():
     except OSError:
         return None
     match = re.search(r'(/\S+?-hermes-agent-env)/bin/', text)
-    return f'{match.group(1)}/bin/python3' if match else None
+    python = f'{match.group(1)}/bin/python3' if match else None
+    return python if python and os.access(python, os.X_OK) else None
 
 
 def commands():

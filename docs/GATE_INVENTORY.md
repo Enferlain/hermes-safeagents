@@ -275,11 +275,13 @@ The gateway now runs a rebuilt Hermes (same 2026.9.24 label; package `/nix/store
 | New `on_tool_start` observer hook after authorization; hook errors and timeouts name the owning plugin | `hermes_cli/plugins.py`, `hermes_cli/plugins_dispatch.py`, `tools/calls.py`, `agent/tool_executor.py`, `agent/shell_hooks.py` | Confirmed: `pre_tool_call` order, fail-closed timeouts and `copy_context` unchanged |
 | **`device="user"` runs a terminal or file tool on the user's computer** through the Desktop app's "Execution on this computer", behind Hermes's own consent card | `tools/calls.py`, `tools/user_device/dispatch.py`, `tools/terminal_tool.py`, `terminal_backends/lifecycle.py` | **Changed:** the gate gives such calls unknown effects (paths and git state are not this machine's) |
 | MCP server leaves out tools in `agent.disabled_toolsets` | `agent/transports/hermes_tools_mcp_server.py` | Confirmed: still `handle_function_call` with no ids |
-| Unrelated to the gate: finite-turn process holds, worktree config key, review fork voice settings (origin label unchanged), compression feedback, cache scope host, schema DDL, CLI main, cron script path check, tool-search scoring, dangerous-pattern wording | the other changed files | No change |
+| Hermes's command scan treats `${var@P}` and `PS4` prompt expansion as unreadable: bash decodes escapes (`\140` is a backtick) and then runs command substitution | `approval/detection/patterns.py` | **Changed:** the gate's decoder now marks any `${var@…}` transformation, `PS1`–`PS4` and `PROMPT_COMMAND` unknown, checked as written, unquoted and escape-decoded |
+| A second entry point to the terminal command guard (`_command_guards`); `device="user"` edits skip checkpoints | `approval/gate.py`, `agent/tool_executor.py` | No change for the gate |
+| Unrelated to the gate: finite-turn process holds, worktree config key, review fork voice settings (origin label unchanged), compression feedback, cache scope host, schema DDL, CLI main, cron script path check, tool-search scoring | the other changed files | No change |
 
 Every bridge function was called on the new build with its fail-closed fallback disabled; all returned real values.
 
-**Consequence: confirmed, with one change** (user-device calls). The cited-files table below is re-baselined to the new build.
+**Consequence: confirmed, with two changes** (user-device calls; prompt expansion). The cited-files table below is re-baselined to the new build.
 
 ## Cited files
 

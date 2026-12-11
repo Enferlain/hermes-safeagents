@@ -99,6 +99,15 @@ class ShellReviewRegressionTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(SH.decode(command, Path('/repo')).unknown)
 
+    def test_prompt_expansion_is_unknown(self):
+        for command in ("a='\\140touch m\\140'; echo ${a@P}", 'PS4="$(id)" ; set -x; ls', "echo ${a@'P'}",
+                        "bash -c 'echo ${x@P}'", 'export PROMPT_COMMAND=id', "printf -vPS4 '\\140id\\140'; set -x; ls",
+                        'GPS4=1 ls', 'echo ${a@\\x50}', "bash -c $'${a@\\x50}'"):
+            with self.subTest(command=command):
+                self.assertTrue(SH.decode(command, Path('/repo')).unknown)
+        self.assertTrue(SH.decode('echo ${name@U}', Path('/repo')).unknown)   # any transformation: conservative
+        self.assertFalse(SH.decode('echo ${name}', Path('/repo')).unknown)
+
     def test_unterminated_heredoc_is_unknown(self):
         self.assertTrue(SH.decode('cat <<EOF\nno end', Path('/repo')).unknown)
 

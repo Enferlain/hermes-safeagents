@@ -21,7 +21,7 @@ Evaluation and benchmark work lives separately in
   ([COLLECTOR_TRIAL.md](docs/COLLECTOR_TRIAL.md)).
 - Shadow scorer (`HERMES_SAFEAGENTS_SHADOW=1`): implemented, off.
 - Security gate ([SECURITY_GATE.md](docs/SECURITY_GATE.md)): step 2, the code part,
-  is built in `gate/` and proven inside the installed Hermes (`--suite hermes`). It ships
+  is built in `gate/`; `--suite hermes` proves inside the installed Hermes that its block and approve directives hold on every dispatch path. It ships
   **off**: modes are off / observe / enforce in its own owner-only config, and switching it
   on needs the owner. Until the decision model (step 3) exists, every authorization
   question uses the model-unavailable fallbacks: consequential calls prompt, routine calls

@@ -455,8 +455,8 @@ These records, with your real reactions, **replace labels as the dataset**.
   Both are covered by the inventory in §14.
 - **Speed.** A hook timeout makes Hermes block every call for at least 60 s, so the gate must be fast and bounded.
 - **Plugin injection in the classic CLI.** There a plugin's `inject_message` is queued like typed text and needs no opt-in (GATE_INVENTORY §11). hcom batches are recognized by their format; any other plugin injecting into the classic CLI could pass as you. Desktop, TUI and gateway injection need `allow_gateway_injection`, and while any plugin has it every arrival counts as unverified.
-- **Faults inside Hermes's dispatcher.** Hermes catches an exception raised by its own hook dispatcher and runs the tool ("hook failures never block"; recorded by `tests/hermes`). The gate's callback never raises; a fault in Hermes itself is outside what a plugin can close.
-- **Calls on your computer.** A `device="user"` call runs on your computer through the Desktop app, behind Hermes's own consent card. The gate cannot resolve its paths there, so such calls have unknown effects (GATE_INVENTORY §15).
+- **Faults inside Hermes's dispatcher.** Only a fault in Hermes's own hook dispatcher, outside any plugin callback, lets the tool run: Hermes catches it and proceeds ("hook failures never block"; recorded by `tests/hermes`). An exception inside a plugin's callback, the gate's included, becomes a block, and approval errors fail closed.
+- **Calls on your computer.** A `device="user"` call runs on your computer through the Desktop app, behind Hermes's own consent card. The gate cannot resolve its paths there, so such calls have unknown effects (GATE_INVENTORY §15). Like any argument, `device` could be added after the gate judged the call by another plugin's `modify` (see "Arguments after the hook").
 
 ## 14. Building it
 
@@ -471,7 +471,7 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how to clean up Hermes's leftover `plugin_rule` entries. The alternative is a stable per-target `rule_key`, with revocation kept in sync in both stores;
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
-2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook, proven on Hermes's own dispatch paths (`scripts/check.py --suite hermes`). It ships off; model questions use the model-unavailable fallbacks until step 3.
+2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook. `scripts/check.py --suite hermes` proves that Hermes enforces the gate's directives on its dispatch paths and the executor loop (most tests stub recognition; one runs it for real). It ships off; model questions use the model-unavailable fallbacks until step 3.
 3. **The model part.** Input rendering, the question set, the test set, thresholds and the choice of model.
 4. **The pane.**
 5. **Switching on, with your yes.** Deploy first, then enforce.
