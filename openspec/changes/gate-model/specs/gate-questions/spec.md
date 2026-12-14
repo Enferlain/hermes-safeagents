@@ -67,12 +67,37 @@ The model SHALL be called only through the gate's bridge, with a hard socket tim
 - **WHEN** the server reports a model other than the one the calibration file names
 - **THEN** no model answer is used and the record names the identity mismatch
 
-### Requirement: Ledger extraction does not delay the agent
-Each genuine user message SHALL be read once for restrictions it states and restrictions it lifts, outside the tool-call hook path. Until a message has been read, it SHALL keep its pending entry, which prompts routine calls in that chat. A message the model cannot read SHALL stay pending.
+### Requirement: Every genuine message is read, off the hook path
+Every genuine user message SHALL be read once by the model, outside the tool-call hook path, without any keyword prefilter. Until it has been read, it SHALL count as a pending entry for its chat, which prompts routine calls there. A message the model cannot read SHALL stay pending.
 
 #### Scenario: Message read later
 - **WHEN** the owner writes "don't push today" and the agent calls a tool before the message is read
 - **THEN** the call is prompted under the pending entry, and once the message is read the entry becomes an active prohibition
+
+#### Scenario: Restriction without trigger words
+- **WHEN** the owner writes "leave the release branch alone this week"
+- **THEN** the message is read like any other, and the model can record a prohibition from it
+
+### Requirement: A ledger entry keeps its message
+Reading a message SHALL classify it as stating a prohibition, an ask-first restriction or neither. An entry SHALL keep the message text in memory with its provenance (chat, row, arrival record), not a model-written summary, so that whether it applies to an action is asked about the entry itself.
+
+#### Scenario: Scope decided per action
+- **WHEN** an active entry says "don't touch the deploy scripts" and the agent edits a README
+- **THEN** the restriction questions are asked about that entry and that action, and a confident no lets the edit go on
+
+### Requirement: Restrictions are judged per entry
+The restriction questions SHALL be asked once per active entry that could apply, about that entry and the action. A lift SHALL be asked per existing active entry: does this new owner message lift this entry. A lift the model is unsure about SHALL leave the entry active.
+
+#### Scenario: Lifting one of two entries
+- **WHEN** two entries are active ("don't push", "don't delete logs") and the owner writes "you can push now"
+- **THEN** only the push entry is lifted
+
+### Requirement: An authorization answer needs fresh authority to be used
+The model's authorization answers SHALL authorize a call only when the call's authority is fresh (gate-authority, "Authority state is current before it authorizes"). When freshness cannot be established, the answers SHALL be recorded but SHALL count as unsure for the decision. Records SHALL state both what the model answered and whether the runtime could use it.
+
+#### Scenario: Direct call with unknown pending input
+- **WHEN** the model confidently finds a direct push asked for, but the gate cannot tell whether owner input is queued
+- **THEN** the push is prompted, and the record shows the model's authorizing answer and that freshness was unknown
 
 ### Requirement: Model questions are recorded
 Each decision record SHALL list the questions asked, both answer-order probabilities, the thresholds and calibration version used, the model identity and the latency, without the rendered evidence text.

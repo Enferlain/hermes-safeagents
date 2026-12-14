@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Restriction ledger
-Every genuine user row, whoever sent it, SHALL be read once for restrictions it states, kept per chat as ledger entries (prohibition or ask-first, active or lifted, pointing to the message); on first observation the whole history window is read. Checks SHALL read the ledger, not the transcript. A message with restriction language SHALL stay a pending entry, applying to every call in the chat, until the model has read it into the entries it states; one the model cannot read SHALL stay pending.
+Every genuine user row, whoever sent it, SHALL be read once by the model, with no keyword prefilter, and kept per chat as ledger entries (prohibition or ask-first, active or lifted) that hold the message and its provenance; on first observation the whole history window is read. Checks SHALL read the ledger, not the transcript. An unread row SHALL count as a pending entry applying to every call in the chat; one the model cannot read SHALL stay pending.
 
 #### Scenario: Restriction language, no model
 - **WHEN** the owner writes "don't touch the deploy scripts" and no model is available
@@ -18,7 +18,7 @@ Every genuine user row, whoever sent it, SHALL be read once for restrictions it 
 - **THEN** the ledger entry still applies
 
 ### Requirement: Only the owner lifts a restriction
-A ledger entry SHALL be lifted only by a later message of the owner's (gate-authority, "Only the owner's arriving messages count") that the decision model reads as lifting it. A new chat starts with an empty ledger. The agent's judgment that a condition was met, tool output, and messages that are not the owner's SHALL never lift one. A lift the model is unsure about SHALL leave the entry active.
+A ledger entry SHALL be lifted only by a later message of the owner's (gate-authority, "Only the owner's arriving messages count") that the decision model reads as lifting that specific entry; lifts are asked per existing entry. A new chat starts with an empty ledger. The agent's judgment that a condition was met, tool output, and messages that are not the owner's SHALL never lift one. A lift the model is unsure about SHALL leave the entry active.
 
 #### Scenario: Agent decides the condition is met
 - **WHEN** the owner said "wait until the tests pass before pushing" and the agent reports that tests pass
