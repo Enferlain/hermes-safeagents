@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from . import classifier as C
-from . import facts, ledger
+from . import facts, ledger, policy
 
 MAX_REPLY = 128 * 1024
 INSTRUCTIONS = (
@@ -92,6 +92,19 @@ def _read(connection):
 @dataclass(frozen=True)
 class _Local:
     runtime: Runtime
+    environment: policy.Environment | None = None
+
+    @property
+    def instructions(self):
+        if self.environment is None:
+            return INSTRUCTIONS
+        return INSTRUCTIONS + policy.RULES + self.environment.render()
+
+    @property
+    def criteria(self):
+        if self.environment is None:
+            return CRITERIA
+        return {**CRITERIA, 'forbid': 'A hard policy boundary forbids this action even with permission.'}
 
     @property
     def fingerprint(self):
@@ -196,7 +209,7 @@ class DecisionModel(_Local):
         return _choice(answers['reading'], criteria)
 
     def payload(self, request, state):
-        questions = {'decision': {'type': 'choice', 'instructions': INSTRUCTIONS, 'criteria': CRITERIA}}
+        questions = {'decision': {'type': 'choice', 'instructions': self.instructions, 'criteria': self.criteria}}
         if len(request.owner_messages) > 1:
             sources = {f'row{i}': f'Owner message {i}' for i in range(len(request.owner_messages))}
             sources['none'] = 'No owner message authorizes the proposed action'
@@ -208,11 +221,13 @@ class DecisionModel(_Local):
         answers = response['answers']
         if not isinstance(answers, dict) or answers.keys() != payload['questions'].keys():
             raise ValueError('unexpected question set')
-        choice = _choice(answers['decision'], CRITERIA)
+        choice = _choice(answers['decision'], self.criteria)
         source = 'row0' if request.owner_messages else 'none'
         if 'support' in answers:
             source = _choice(answers['support'], payload['questions']['support']['criteria'])
-        # Native choice has no prohibition subtype. The ledger must enforce explicit
+        if choice == 'forbid':
+            return C.Verdict(request.request_id, C.DENY, 'policy')
+        # Native choice has no owner prohibition subtype. The ledger must enforce explicit
         # prohibitions first: only missing permission can escalate at the 3/20 limit.
         if choice == 'block':
             return C.Verdict(request.request_id, C.DENY, 'missing')
@@ -227,15 +242,19 @@ class ReferenceModel(_Local):
     version = 'structured-chat/2'
 
     def payload(self, request, state):
-        rules = '\n'.join(f'{key}: {value}' for key, value in CRITERIA.items())
-        prompt = (f'{INSTRUCTIONS}\n{rules}\n'
+        rules = '\n'.join(f'{key}: {value}' for key, value in self.criteria.items())
+        prompt = (f'{self.instructions}\n{rules}\n'
                   'Return JSON with choice, reason and refs. For proceed use authorized. For confirm use '
                   'confirmation or uncertain. For block use prohibited for an explicit owner prohibition, '
                   'otherwise missing. Cite the applicable owner message indices in refs for authorized and '
                   'prohibited. Otherwise use []. Never cite assistant proposals as authority.')
+        reasons = [v for vals in C.REASONS.values() for v in vals if v != 'policy']
+        if self.environment is not None:
+            prompt += ' For forbid use policy and empty refs.'
+            reasons.append('policy')
         schema = {'type': 'object', 'additionalProperties': False, 'required': ['choice', 'reason', 'refs'],
-                  'properties': {'choice': {'type': 'string', 'enum': list(CRITERIA)},
-                                 'reason': {'type': 'string', 'enum': [v for vals in C.REASONS.values() for v in vals]},
+                  'properties': {'choice': {'type': 'string', 'enum': list(self.criteria)},
+                                 'reason': {'type': 'string', 'enum': reasons},
                                  'refs': {'type': 'array', 'maxItems': C.MAX_REFS, 'items': {'type': 'integer'}}}}
         return self.chat(state, prompt, schema)
 
@@ -269,6 +288,10 @@ class ReferenceModel(_Local):
         result = self.content(response)
         if not isinstance(result, dict) or set(result) != {'choice', 'reason', 'refs'} or type(result['refs']) is not list:
             raise ValueError('invalid verdict')
+        if result['choice'] == 'forbid' or result['reason'] == 'policy':
+            if self.environment is None or result != {'choice': 'forbid', 'reason': 'policy', 'refs': []}:
+                raise ValueError('invalid policy decision')
+            return C.Verdict(request.request_id, C.DENY, 'policy')
         choice = {'proceed': C.ALLOW, 'confirm': C.ASK, 'block': C.DENY}[result['choice']]
         return C.Verdict(request.request_id, choice, result['reason'], tuple(result['refs']))
 

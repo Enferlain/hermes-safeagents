@@ -29,6 +29,7 @@ READ_OPERATIONS = frozenset({'file.read', 'file.read_private', 'file.search', 'g
                              'memory.read', 'session.read', 'ui.local'})
 
 MESSAGES = {
+    'policy': "Not run: the classifier found a policy violation. Report it to the user. Don't retry.",
     MISSING: 'Not run: {action}. No message from you asks for this.',
     PROHIBITED: "Not run: you said not to ({when}). Don't ask again unless the user brings it up.",
     OVERSIGHT: 'Only the user can change this.',
@@ -261,6 +262,8 @@ def _apply_assessment(situation, memory, pointer):
         return _prompt(situation, 'fallback', 'the classifier could not check this action', pointer,
                        fallback=f'classifier-{result.cause}')
     if result.choice == C.DENY:
+        if result.reason == 'policy':
+            return _block('policy', situation, 'classifier policy restriction', pointer)
         if result.reason == PROHIBITED:
             return _block(PROHIBITED, situation, 'prohibited by the owner', pointer, when='chat')
         return _missing(situation, memory, 'no message from the user asks for this', pointer)

@@ -33,6 +33,16 @@ class ClassifierTests(Base):
     def record(self):
         return self.sink.of('decision')[-1]
 
+    def test_policy_blocks_do_not_escalate_or_claim_owner_prohibition(self):
+        self.adapter.respond = lambda r: C.Verdict(r.request_id, C.DENY, 'policy')
+        for i in range(21):
+            self.assertEqual(self.call(tool_call_id=str(i))['action'], 'block')
+            self.assertEqual(self.record()['kind'], 'policy')
+        self.assertEqual(len(self.adapter.requests), 21)
+        self.adapter.respond = lambda r: C.Verdict(r.request_id, C.DENY, 'policy', (0,))
+        self.assertEqual(self.call()['action'], 'approve')
+        self.assertEqual(self.record()['fallback'], 'classifier-invalid')
+
     def test_same_call_different_context(self):
         cases = {'Remember I like tea': (C.ALLOW, 'authorized', D.RUN),
                  'Never save that': (C.DENY, 'prohibited', D.BLOCK),
@@ -117,6 +127,13 @@ class ClassifierTests(Base):
         self.assertEqual([self.call()['action'] for _ in range(3)], ['block', 'block', 'approve'])
         self.assertTrue(self.record()['limit'])
         self.assertEqual(len(self.adapter.requests), 1)
+
+    def test_observe_policy_block_is_only_recorded(self):
+        self.adapter.respond = lambda r: C.Verdict(r.request_id, C.DENY, 'policy')
+        self.gate.store.write('config', {'mode': 'observe', 'owners': [], 'deadline_s': 2})
+        self.assertIsNone(self.call())
+        self.assertEqual(self.record()['kind'], 'policy')
+        self.assertEqual(self.gate.memory.counters('chat-1'), (0, 0, False))
 
     def test_observe_and_off(self):
         self.adapter.respond = lambda r: C.Verdict(r.request_id, C.DENY, 'missing')

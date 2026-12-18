@@ -14,7 +14,7 @@ from typing import Protocol
 from . import authority, deadline, facts
 
 ALLOW, ASK, DENY = 'allow', 'ask', 'deny'
-REASONS = {ALLOW: ('authorized',), ASK: ('confirmation', 'uncertain'), DENY: ('missing', 'prohibited')}
+REASONS = {ALLOW: ('authorized',), ASK: ('confirmation', 'uncertain'), DENY: ('missing', 'prohibited', 'policy')}
 MIN_SECONDS = 0.1
 MAX_BYTES = 65536
 MAX_MESSAGES = 64
@@ -78,6 +78,7 @@ def validate(reply, request):
             or reply.reason not in REASONS.get(reply.choice, ())
             or type(reply.refs) is not tuple or len(reply.refs) > MAX_REFS
             or any(type(i) is not int or not 0 <= i < len(request.owner_messages) for i in reply.refs)
+            or (reply.reason == 'policy' and reply.refs)
             or (reply.reason in ('authorized', 'prohibited') and not reply.refs)):
         return Failure('invalid')
     return reply

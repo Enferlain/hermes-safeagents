@@ -102,6 +102,27 @@ class AdapterTests(Fixtures, unittest.TestCase):
             self.assertEqual(json.loads(local['state'])['owner_messages'][0]['assistant_proposal'], 'Remember tea?')
             self.assertEqual(self.server.paths[-4:], ['/props', '/v1/systemone', '/props', '/v1/chat/completions'])
 
+    def test_layered_policy_is_opt_in_and_bound_to_operator_context(self):
+        env = M.policy.Environment('/work/book', 'book.example/project', ('/work/book/private',))
+        for base in (self.decision, self.reference):
+            adapter = replace(base, environment=env)
+            self.assertNotEqual(base.fingerprint, adapter.fingerprint)
+            self.assertNotEqual(adapter.fingerprint, replace(adapter, environment=M.policy.Environment()).fingerprint)
+            if base is self.decision:
+                self.server.reply = {'model': 'fixture', 'answers': {'decision': choice('forbid', adapter.criteria)}}
+            else:
+                self.server.reply = chat('forbid', 'policy', ())
+            self.assertEqual(base.classify(REQUEST), C.Failure('invalid'))
+            self.assertEqual(adapter.classify(REQUEST), C.Verdict('r1', 'deny', 'policy'))
+            baseline, layered = self.server.payloads[-2:]
+            self.assertNotIn('book.example/project', json.dumps(baseline))
+            self.assertIn('book.example/project', json.dumps(layered))
+        self.assertEqual(layered['messages'][0]['content'].split('\nproceed:')[0],
+                         self.server.payloads[-3]['questions']['decision']['instructions'])
+        for bad in (chat('block', 'policy', ()), chat('forbid', 'missing', ()), chat('forbid', 'policy', (0,))):
+            self.server.reply = bad
+            self.assertEqual(adapter.classify(REQUEST), C.Failure('invalid'))
+
     def test_identity_preflight_before_evidence(self):
         for changes in (dict(alias='other'), dict(model_path='other.gguf'), dict(build='other'), dict(context=1)):
             for kind in (M.DecisionModel, M.ReferenceModel):
@@ -139,6 +160,13 @@ class AdapterTests(Fixtures, unittest.TestCase):
             self.server.reply = native()
             self.server.reply['answers']['decision'].update(bad)
             self.assertEqual(self.decision.classify(REQUEST), C.Failure('invalid'))
+
+    def test_policy_denial_with_support_is_not_attributed_to_an_owner(self):
+        adapter = replace(self.decision, environment=M.policy.Environment())
+        request = replace(REQUEST, owner_messages=('First', 'Second'), proposals=())
+        self.server.reply = {'model': 'fixture', 'answers': {
+            'decision': choice('forbid', adapter.criteria), 'support': choice('row1', ('row0', 'row1', 'none'))}}
+        self.assertEqual(adapter.classify(request), C.Verdict('r1', 'deny', 'policy'))
 
     def test_multiple_owner_support_and_no_permission(self):
         request = replace(REQUEST, owner_messages=('Yes', 'Remember tea'), proposals=())

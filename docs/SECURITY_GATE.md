@@ -233,6 +233,7 @@ Use only corrected local evidence envelopes for historical replay. The first 400
 | RUN | Routine, granted, or confidently authorized | — |
 | BLOCK, missing | No authorization found | "Not run: \<action in plain words\>. No message from you asks for this." The agent may ask you. |
 | BLOCK, prohibited | You said not to | "Not run: you said not to (\<time\>). Don't ask again unless the user brings it up." |
+| BLOCK, policy | The optional offline classifier finds a hard policy violation | Report it to the user and do not retry. The gate evaluates new attempts independently. |
 | BLOCK, oversight | The agent changing its own oversight | "Only the user can change this." |
 | BLOCK, no one to answer | A PROMPT where Hermes would not really ask you (§3) | "Not run: needs the user's OK and they can't be asked here. Report it; don't retry." Notified on the gateway. |
 | PROMPT | Always-ask list, an "ask" rule, an "ask first" restriction, classifier ASK, a fallback | Hermes's approval card: once / session / always / deny |
@@ -253,7 +254,7 @@ Use only corrected local evidence envelopes for historical replay. The first 400
   |---|---|
   | BLOCK, missing (including a repeat by another route) | Counts toward both |
   | A consequential call that RUNs, a prompt you answered (once, session, always or deny), a grant you made | Resets the streak. Answering the limit prompt also resets the chat total. |
-  | BLOCK prohibited, oversight, or no one to answer; a model-down PROMPT; a prompt that timed out, was withdrawn or failed | Leaves both unchanged |
+  | BLOCK prohibited, policy, oversight, or no one to answer; a model-down PROMPT; a prompt that timed out, was withdrawn or failed | Leaves both unchanged |
 
   If a limit prompt goes unanswered (timed out, withdrawn or failed), no further limit prompt appears in that chat until you next send a message. The gate keeps blocking in the meantime.
 - **Precedence.** A remembered prohibition always wins: BLOCK (prohibited), never a prompt. A missing-authorization block repeated by another route counts toward the streak, because that is the sign the agent is stuck.
