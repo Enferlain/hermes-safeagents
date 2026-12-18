@@ -34,9 +34,11 @@
 !/docs/COLLECTOR_TRIAL.md
 !/docs/SECURITY_GATE.md
 !/docs/GATE_INVENTORY.md
+!/docs/GATE_MODEL_SMOKE.md
 
 /scripts/*
 !/scripts/check.py
+!/scripts/check_gate_models.py
 !/scripts/deploy.py
 !/scripts/build_finding_titles.py
 

@@ -6,6 +6,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Gate classifier adapters for a loopback decision model and a structured LLM reference. A separate synthetic smoke runner checks the protocol without touching private history. See [the results](docs/GATE_MODEL_SMOKE.md). Live registration remains unchanged.
+
 - The gate can use a bounded, in-memory restriction worker and request-specific owner messages from the collector. Scripted tests cover compaction, unread rows, owner-only lifts, authority changes and partial input. The worker remains disconnected from live registration.
 
 - Security gate, step 3 (offline only). Scripted classifiers can exercise the tool hook on synthetic owner messages. The gate checks verdict references, freshness and effects, and records the difference between a request for approval, an unusable allowance and a failed check. Live registration is unchanged.

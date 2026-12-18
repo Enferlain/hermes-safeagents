@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Status on 2026-12-18.** Inventory and the code gate are complete. The gate ships off. Step 3 has a classifier interface, request-specific evidence and a bounded restriction worker tested with scripted adapters. [Model integration and qualification](../openspec/changes/gate-model/tasks.md) remain pending. The installed observation plugin predates the gate. See §14 for rollout.
+**Status on 2026-12-18.** Inventory and the code gate are complete. The gate ships off. Step 3 has a classifier interface, request-specific evidence and a bounded restriction worker tested with scripted adapters. [Two local adapters](GATE_MODEL_SMOKE.md) have been exercised on synthetic cases. Real restriction reading, comparison and qualification remain pending. The installed observation plugin predates the gate. See §14 for rollout.
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 

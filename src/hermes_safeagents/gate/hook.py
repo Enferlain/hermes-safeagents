@@ -161,7 +161,8 @@ class Gate:
                     or F.digest(current) != before):
                 decision = D.gate_error()
                 if assessment is not None:
-                    decision.assessment = C.Assessment(C.Failure('changed'), assessment.elapsed_ms)
+                    decision.assessment = C.Assessment(C.Failure('changed'), assessment.elapsed_ms,
+                                                       assessment.configuration)
             else:
                 situation.fresh = fresh and A.is_fresh(current, session, ids['api_request_id'],
                                                        bridge.pending_owner_input())

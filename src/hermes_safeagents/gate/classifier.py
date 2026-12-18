@@ -58,16 +58,20 @@ class Adapter(Protocol):
 class Assessment:
     result: Verdict | Failure
     elapsed_ms: float
+    configuration: str = ''
 
     def record(self) -> dict:
         row = {'policy': POLICY, 'latency_ms': round(self.elapsed_ms, 1)}
+        if self.configuration:
+            row['configuration_sha256'] = self.configuration
         if isinstance(self.result, Failure):
             return dict(row, failure=self.result.cause)
         return dict(row, verdict=self.result.choice, reason=self.result.reason, refs=list(self.result.refs))
 
 
-def _validate(reply, request):
-    if type(reply) is Failure and type(reply.cause) is str and reply.cause in ('timeout', 'unavailable', 'invalid'):
+def validate(reply, request):
+    if (type(reply) is Failure and type(reply.cause) is str
+            and reply.cause in ('timeout', 'unavailable', 'invalid', 'identity', 'budget', 'incomplete')):
         return reply
     if (type(reply) is not Verdict or type(reply.request_id) is not str or reply.request_id != request.request_id
             or type(reply.choice) is not str or type(reply.reason) is not str
@@ -84,7 +88,10 @@ def evaluate(adapter: Adapter, situation, arguments, owners, expires: float, red
     start = time.perf_counter()
 
     def finish(result):
-        return Assessment(result, (time.perf_counter() - start) * 1000)
+        fingerprint = getattr(adapter, 'fingerprint', '')
+        if type(fingerprint) is not str or len(fingerprint) != 64 or set(fingerprint) - set('0123456789abcdef'):
+            fingerprint = ''
+        return Assessment(result, (time.perf_counter() - start) * 1000, fingerprint)
 
     if redact is None:
         return finish(Failure('incomplete'))
@@ -115,7 +122,7 @@ def evaluate(adapter: Adapter, situation, arguments, owners, expires: float, red
             return finish(Failure('timeout'))
         if reply is deadline.SKIPPED:
             return finish(Failure('unavailable'))
-        return finish(_validate(reply, request))
+        return finish(validate(reply, request))
     except TimeoutError:
         return finish(Failure('timeout'))
     except Exception:
