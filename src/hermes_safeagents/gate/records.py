@@ -69,7 +69,8 @@ class Recorder:
                    args_sha256=args_digest, facts=self._facts(facts), outcome=decision.outcome, kind=decision.kind,
                    reason=self._text(decision.reason), decided_by=[self._text(d, 120) for d in decision.decided_by[:16]],
                    fallback=decision.fallback, prompt_blocked=self._text(decision.prompt_blocked),
-                   limit=decision.limit, directive=directive, latency_ms=round(latency_ms, 1))
+                   limit=decision.limit, directive=directive, latency_ms=round(latency_ms, 1),
+                   **({'classifier': decision.assessment.record()} if decision.assessment else {}))
 
     def _count_routine(self):
         with self._lock:

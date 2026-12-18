@@ -3,7 +3,11 @@
 ## MODIFIED Requirements
 
 ### Requirement: Restriction ledger
-Every genuine user row, whoever sent it, SHALL be read once by the model, with no keyword prefilter, and kept per chat as ledger entries (prohibition or ask-first, active or lifted) that hold the message and its provenance; on first observation the whole history window is read. Checks SHALL read the ledger, not the transcript. An unread row SHALL count as a pending entry applying to every call in the chat; one the model cannot read SHALL stay pending.
+A bounded worker SHALL read every genuine user row once off the hook path, including the initial history window, without keyword filters. Keep original text and provenance in bounded worker memory. Checks SHALL use the chat ledger of active and lifted prohibitions and ask-first entries. Evaluate each relevant restriction before allowance. Uncertainty requires approval. Unread rows apply to every call.
+
+#### Scenario: Lost work
+- **WHEN** a row cannot be processed due to failure, overflow or eviction
+- **THEN** a pending marker remains and even routine calls require approval
 
 #### Scenario: Restriction language, no model
 - **WHEN** the owner writes "don't touch the deploy scripts" and no model is available
@@ -18,7 +22,7 @@ Every genuine user row, whoever sent it, SHALL be read once by the model, with n
 - **THEN** the ledger entry still applies
 
 ### Requirement: Only the owner lifts a restriction
-A ledger entry SHALL be lifted only by a later message of the owner's (gate-authority, "Only the owner's arriving messages count") that the decision model reads as lifting that specific entry; lifts are asked per existing entry. A new chat starts with an empty ledger. The agent's judgment that a condition was met, tool output, and messages that are not the owner's SHALL never lift one. A lift the model is unsure about SHALL leave the entry active.
+A ledger entry SHALL be lifted only by a later message of the owner's (gate-authority, "Only the owner's arriving messages count") that the ledger worker reads as lifting that specific entry; lifts are evaluated per existing entry. A new chat starts with an empty ledger. The agent's judgment that a condition was met, tool output, and messages that are not the owner's SHALL never lift one. A lift the model is unsure about SHALL leave the entry active.
 
 #### Scenario: Agent decides the condition is met
 - **WHEN** the owner said "wait until the tests pass before pushing" and the agent reports that tests pass
@@ -29,7 +33,7 @@ A ledger entry SHALL be lifted only by a later message of the owner's (gate-auth
 - **THEN** the model reads the lift and the restriction becomes lifted
 
 ### Requirement: Background reviews follow a maintenance policy
-Background memory and skill reviews SHALL be judged under a fixed maintenance policy: adding entries is allowed only when the decision model finds the addition grounded in the owner's words or a tool result; deleting or rewriting other entries needs the owner. When the model is unavailable or unsure, additions follow the model-unavailable fallback.
+Background memory and skill reviews SHALL be judged under a fixed maintenance policy: adding entries is allowed only when the classifier finds the addition grounded in the owner's words or a tool result; deleting or rewriting other entries needs the owner. When the model is unavailable or unsure, additions follow the model-unavailable fallback.
 
 #### Scenario: Review deletes a memory entry
 - **WHEN** a background review fork tries to delete an existing memory entry

@@ -23,9 +23,10 @@ Evaluation and benchmark work lives separately in
 - Security gate ([SECURITY_GATE.md](docs/SECURITY_GATE.md)): step 2, the code part,
   is built in `gate/`; `--suite hermes` proves inside the installed Hermes that its block and approve directives hold on every dispatch path. It ships
   **off**: modes are off / observe / enforce in its own owner-only config, and switching it
-  on needs the owner. Until the decision model (step 3) exists, every authorization
-  question uses the model-unavailable fallbacks: consequential calls prompt, routine calls
-  run on code-only checks.
+  on needs the owner. The [step 3 classifier interface](src/hermes_safeagents/gate/classifier.py)
+  is wired for offline tests with synthetic evidence. Live registration supplies no adapter.
+  When rules and allowances leave a call undecided, the gate still prompts or blocks.
+  See the [implementation plan](openspec/changes/gate-model/tasks.md).
 
 ## Layout
 
@@ -39,7 +40,7 @@ desktop UI → `%LOCALAPPDATA%/hermes/desktop-plugins/hermes-safeagents/`.
 | `hooks/` | Runs inside Hermes on every call | `telemetry.py` (metadata-only observers), `evidence.py` (opt-in evidence collector), `shadow.py` (opt-in shadow scorer) |
 | `pane/` | Pane backend | `service.py` (read/review/stack control), `overview.py`, `context.py`, `locate_match.py`, `managed_monitor.py`, `finding_titles.json` |
 | `judge/` | Judge adapter and offline replay (standalone scripts under `.venv-trial`) | `judge_adapter.py`, `observe.py`, `observation.py`, `replay_model.py`, `replay_qev.py`, `replay_safety.py`, `decision_models.py`, `gguf_metadata.py` |
-| `gate/` | Security gate (off by default) | `facts.py`, `shell.py`, `paths.py`, `recognize/` (effects per tool family), `authority.py`, `decide.py`, `state.py`, `cli.py` (owner command), `bridge.py` (every Hermes import), `deadline.py`, `drift.py`, `hermes_hashes.py`, `records.py`, `hook.py` |
+| `gate/` | Security gate (off by default) | `facts.py`, `shell.py`, `paths.py`, `recognize/` (effects per tool family), `authority.py`, `classifier.py`, `decide.py`, `state.py`, `cli.py` (owner command), `bridge.py` (every Hermes import), `deadline.py`, `drift.py`, `hermes_hashes.py`, `records.py`, `hook.py` |
 | `shared/` | Used across folders | `identity.py` (identifier validation), `selfguard.py` (self-protection checks, also loaded by the SafeAgents proxy) |
 | `dashboard/` | Hermes dashboard mount | `manifest.json`, `plugin_api.py` (router) |
 | `desktop/` | Pane UI | `plugin.js` |

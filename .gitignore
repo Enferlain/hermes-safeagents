@@ -127,6 +127,9 @@ src/hermes_safeagents/private-observation/
 !/openspec/config.yaml
 !/openspec/specs/
 !/openspec/changes/
+!/openspec/shelved/
+/openspec/shelved/*
+!/openspec/shelved/gate-recognition-coverage/
 /openspec/specs/**
 !/openspec/specs/**/
 !/openspec/specs/.gitkeep

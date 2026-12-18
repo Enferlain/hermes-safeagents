@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import authority as A
 from . import bridge, deadline, drift
+from . import classifier as C
 from . import decide as D
 from . import facts as F
 from . import paths, records, state
@@ -55,7 +56,9 @@ def configured_mode(root=None) -> str:
 
 
 class Gate:
-    def __init__(self, telemetry, collector, store: state.GateState, redact=None):
+    def __init__(self, telemetry, collector, store: state.GateState, redact=None, *, classifier: C.Adapter | None = None):
+        self.classifier = classifier
+        self._redact = redact
         self.collector = collector
         self.store = store
         self.memory = D.BlockMemory()
@@ -84,7 +87,7 @@ class Gate:
         ids = _ids(kw)
         try:
             budget = self._deadline()
-            result = deadline.run(lambda: self._judge(kw, ids, budget), budget)
+            result = deadline.run(lambda: self._judge(kw, ids, budget, started), budget)
             if result is deadline.LATE or result is deadline.SKIPPED:
                 judged = self._late(kw, ids, 'recognition was too slow' if result is deadline.LATE
                                     else 'recognition skipped: earlier checks still running')
@@ -100,7 +103,7 @@ class Gate:
         """The budget the last worker saw (no state or Hermes access on the hook thread)."""
         return self._budget
 
-    def _judge(self, kw, ids, budget) -> Judged | None:
+    def _judge(self, kw, ids, budget, started) -> Judged | None:
         snapshot = self.store.load()
         self._mode, self._budget = snapshot.mode, snapshot.deadline(self._hook_timeout)
         if snapshot.mode == 'off':
@@ -135,6 +138,23 @@ class Gate:
                                 prompt_blocker=why, run_kind=run_kind,
                                 cron_record=A.cron_authority(snapshot.cron, job) if job else None)
         decision = D.decide(situation, self.memory)
+        # Run inference only at the existing unavailable fallback. No adapter is registered live.
+        if self.classifier is not None and decision.fallback == 'model-unavailable' and run_kind == 'chat':
+            expires = started + min(budget, self._budget) - 0.05
+            before = F.digest(evidence)
+            assessment = C.evaluate(self.classifier, situation, args, snapshot.owners, expires, self._redact)
+            current = self._evidence(session, chat)
+            # Never offer approval against a changed action or obsolete rules. A queued
+            # steer can invalidate authorization even before the collector sees a new row.
+            if (self.store.load() != snapshot or F.digest(kw.get('args')) != args_digest
+                    or F.digest(current) != before):
+                decision = D.gate_error()
+                decision.assessment = C.Assessment(C.Failure('changed'), assessment.elapsed_ms)
+            else:
+                situation.fresh = fresh and A.is_fresh(current, session, ids['api_request_id'],
+                                                       bridge.pending_owner_input())
+                situation.assessment = assessment
+                decision = D.decide(situation, self.memory)
         return Judged(facts, decision, situation, args_digest, snapshot.mode)
 
     def _consume(self, judged: Judged, started: float) -> Judged:

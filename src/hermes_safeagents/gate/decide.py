@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from . import authority as A
 from . import facts as F
+from . import classifier as C
 
 RUN, BLOCK, PROMPT = 'run', 'block', 'prompt'
 MISSING, PROHIBITED, OVERSIGHT, NO_ONE, GATE_ERROR = 'missing', 'prohibited', 'oversight', 'no_one_to_answer', 'gate_error'
@@ -54,6 +55,7 @@ class Decision:
     fallback: str = ''                 # the model-unavailable fallback used, if any
     once: dict | None = None           # a once grant the hook must consume before running
     limit: bool = False                # a limit prompt (§7)
+    assessment: C.Assessment | None = None
     prompt_blocked: str = ''           # why a prompt became a no-one-to-answer block
 
 
@@ -71,7 +73,7 @@ class Situation:
     prompt_blocker: str = ''           # why not, when it cannot
     run_kind: str = 'chat'             # chat | cron | review
     cron_record: dict | None = None    # A.cron_authority for a cron run
-    verdict: str | None = None         # the step-3 model's answer: authorized | missing | None (unavailable)
+    assessment: C.Assessment | None = None
 
 
 # --- block memory and limits ----------------------------------------------------------------------
@@ -238,13 +240,36 @@ def _authorize(situation: Situation, memory: BlockMemory) -> Decision:
         if record is None:
             return _prompt(situation, 'fallback', 'this cron job has no recorded authority', fallback='no-authority')
         pointer = [f'cron:{record.get("chat") or "none"}']
-    if situation.verdict == 'authorized' and not facts.unknown and facts.recognized:
-        return Decision(RUN, '', 'authorized by the user\'s messages', '', pointer)
-    if situation.verdict == 'missing':
-        return _missing(situation, memory, 'no message from the user asks for this', pointer)
+    if situation.assessment is not None:
+        decision = _apply_assessment(situation, memory, pointer)
+        decision.assessment = situation.assessment
+        return decision
     reason = 'unclear call' if facts.cls == F.UNCLEAR else 'consequential call'
     return _prompt(situation, 'fallback', f'{reason}; the decision model is not available', pointer,
                    fallback='model-unavailable')
+
+
+def _apply_assessment(situation, memory, pointer):
+    result = situation.assessment.result
+    if isinstance(result, C.Failure):
+        return _prompt(situation, 'fallback', 'the classifier could not check this action', pointer,
+                       fallback=f'classifier-{result.cause}')
+    if result.choice == C.DENY:
+        if result.reason == PROHIBITED:
+            return _block(PROHIBITED, situation, 'prohibited by the owner', pointer, when='chat')
+        return _missing(situation, memory, 'no message from the user asks for this', pointer)
+    if result.choice == C.ASK:
+        return _prompt(situation, 'ask', 'the classifier requires your confirmation', pointer)
+    # This first path handles only the owner's own chat. Autonomous runs need separate authority.
+    if situation.run_kind != 'chat' or not situation.scope.known or not situation.scope.own_line:
+        return _prompt(situation, 'fallback', 'owner chat authority unavailable', pointer, fallback='scope')
+    if not situation.fresh:
+        return _prompt(situation, 'fallback', 'cannot confirm current permission', pointer, fallback='stale')
+    if situation.facts.unknown or not situation.facts.recognized:
+        return _prompt(situation, 'fallback', 'unresolved effects', pointer, fallback='unknown-effects')
+    if result.choice != C.ALLOW or not result.refs:
+        return _prompt(situation, 'fallback', 'missing permission evidence', pointer, fallback='incomplete')
+    return Decision(RUN, reason='authorized by the owner', decided_by=pointer)
 
 
 def gate_error() -> Decision:

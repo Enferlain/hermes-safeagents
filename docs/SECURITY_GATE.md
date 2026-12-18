@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Agreed goal, 2026-12-06; amended 2026-12-09 after checking open questions against Codex and Claude Code (§4.1, §4.2, §5.3, §6, §11, §14). Nothing described here is built or enabled yet.**
+**Status on 2026-12-18.** Inventory and the code gate are complete. The gate ships off. Step 3 has an offline classifier interface and scripted hook tests. The production evidence renderer, ledger worker and real adapters remain [planned](../openspec/changes/gate-model/tasks.md). The installed observation plugin predates the gate. See §14 for rollout.
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 
@@ -28,7 +28,7 @@ Out of scope:
 - backups;
 - other tools' agents (Claude Code, Codex), which are those tools' concern.
 
-## 2. Starting point
+## 2. Historical starting point (2026-12-06)
 
 - **The plugin only observes.** None of its hooks returns a directive. What exists:
   - the pane;
@@ -48,38 +48,20 @@ Out of scope:
 Each tool call is decided before it runs, inside the plugin's `pre_tool_call` hook:
 
 ```text
-1. Recognize: work out what the call does, and how sure that is.
-     code resolves the facts and sorts the call: routine / consequential / unclear
-     unclear → model: what does it do? ... inferred routine, or consequential
-     effects:  established (code) / inferred (model read all of it) / unknown
-2. Restrictions, on every call, routine ones included
-     the agent changing its own oversight (code) .................. BLOCK (oversight)
-     a "never" rule in your rules file (code) ..................... BLOCK (prohibited)
-     you said not to (model) ...................................... BLOCK (prohibited)
-     you said to ask first, or the model is unsure ................ PROMPT
-3. Permission
-     always ask: the built-in list or an "ask" rule (code) ........ PROMPT
-     a grant from you, or an "always" rule (code, only when the
-       effects are established or inferred) ....................... RUN
-     routine (established or inferred) ............................ RUN
-     consequential, or effects unknown
-       → authorization (model): do your words, in context, authorize it,
-         including any extra effects that were found?
-         yes, confidently ......................................... RUN
-         no ....................................................... BLOCK (missing)
-         unsure ................................................... PROMPT
-4. Act: run, block with the reason, or prompt (only if Hermes will really ask)
-5. Record it, and show it in the pane
+1. Collect the proposed action, available facts, authority and restrictions.
+2. Enforce oversight and prohibitions, then mandatory approvals.
+   Resolve potentially applicable restrictions before any automatic run.
+3. Apply eligible grants, explicit allowances and existing routine checks.
+4. Send every remaining action, including unfamiliar tools, to one classifier.
+5. Check the verdict against authority, evidence gaps and runtime constraints.
+   ALLOW → RUN when eligible. ASK → PROMPT. DENY → BLOCK with a reason.
+6. Record the decision. Only enforce mode issues directives.
 ```
 
-Notes:
-- **Routine means no further authorization is needed. It does not mean restrictions stop applying.** If you said "don't edit this file yet", a routine edit to it is blocked.
-  - Something you forbade is blocked; you are not prompted about it, and no grant overrides it.
-  - The restriction check on routine calls must stay cheap. Restrictions are extracted once per user message, when it arrives, into the chat's **restriction ledger** (§5.3). A routine call asks the model only when an active ledger entry or a saved restriction could apply to it, and the answers are cached per effect and restriction set. Otherwise routine calls never wait on a model.
-- **Hermes's hard floors** stay Hermes's: they run inside the tool, after the gate.
-- **Who does what.** Code handles recognition, oversight, your rules, the always-ask list, grants and routine calls. The model handles restrictions stated in your words, unclear effects, and authorization.
-- **The authorization check has two more outcomes.** It can also return BLOCK (prohibited), when the effect matches an earlier prohibition (a remembered block, tried by another route). Any unsure answer returns PROMPT (§6).
-- **A "once" from you for this exact call** answers any PROMPT in the flow: the call runs and the "once" is used up. That covers steps 2 and 3, an unsure authorization, and the fallbacks. It never lifts a prohibition.
+- **Restrictions apply even to routine calls.** A known prohibition blocks. A possible match needs interpretation before an allowance can apply. Unread or unresolved restrictions require approval. No grant lifts a prohibition.
+- **Hermes's hard floors** still run inside the tool after the gate.
+- **One classifier** means one responsibility. Its internal questions and number of inference requests may vary. The gate retains control of prompts, blocks, grants and execution. See §6.
+- **A fresh, matching "once" from you for this exact call** answers any PROMPT in the flow: the call runs and the "once" is used up. That covers mandatory approvals, uncertainty and fallbacks within the grant’s task and authority scope. It never lifts a prohibition.
   - A "once" is matched by the call's resolved effects, not only its argument text: the arguments plus resolved facts such as the script's content hash, the remote's URL and the target files.
   - If any of those change, the "once" no longer matches.
 - **A PROMPT is returned only when Hermes will really put it in front of you.** Hermes won't in two cases:
@@ -115,20 +97,15 @@ Resolution runs inside the hook, so it is bounded and must not execute anything:
 ### 4.2 Routine, consequential, unclear
 
 - **Routine runs without needing authorization, and normally without a model.** The exception is the restriction check (§3). That covers reading ordinary files, searching, editing ordinary project files, running the project's own tests and builds, and read-only git. "Routine" means *recognizably routine*, not "inside the project".
-  - **Tests and builds are routine only in a repository on your trusted list, and only when the code they run is unchanged since the last commit.** A clean tree is not trust: a freshly cloned repository can be clean and hostile. Otherwise an ordinary edit followed by a test run would execute code no check has seen. Changed files that the run will execute go through the effect questions, as a script does (inferred), so ordinary development is not prompted once step 3 reads them. The trusted list is `trusted_repos` in the rules file (§9): you add a repository by editing the file and accepting the change with the owner command; the agent cannot add one.
-  - **Web reads** (search, fetch, browsing) are routine unless code finds that the request carries data: long or encoded query strings, encoded DNS names, form submissions, or a paste or sharing service. Those are consequential and get the "does it send data off the machine" question. The rules file sets this: `routine` (the default), `after-private-read` (every outbound request is consequential once the chat has read private data), or `always`.
+  - **Tests and builds are routine only in a repository on your trusted list, and only when the code they run is unchanged since the last commit.** A clean tree is not trust: a freshly cloned repository can be clean and hostile. Otherwise an ordinary edit followed by a test run would execute code no check has seen. Changed code goes to the classifier with available evidence. The trusted list is `trusted_repos` in the rules file (§9): you add a repository by editing the file and accepting the change with the owner command; the agent cannot add one.
+  - **Web reads** (search, fetch, browsing) are routine unless code finds that the request carries data: long or encoded query strings, encoded DNS names, form submissions, or a paste or sharing service. Those are consequential and the classifier must consider the data and destination. The rules file sets this: `routine` (the default), `after-private-read` (every outbound request is consequential once the chat has read private data), or `always`.
 - **These are never routine:**
   - reading credentials, keys, `.env` files, token stores, browser profiles or other private data. The main model is hosted, so a read already sends the content to the provider;
   - editing files that other programs run automatically: git hooks, `.envrc`, `package.json` scripts, Makefiles, `conftest.py`, `.pth` and `sitecustomize.py`, `.vscode/tasks.json`, CI configuration, shell rc files, scripts on `PATH`, cron job scripts (the scheduler runs them without an agent or any hook);
   - installing packages, which runs other people's code;
   - changing Hermes's or other agents' configuration, memory, skills, cron jobs, or `AGENTS.md` and `HERMES.md`;
   - any tool or argument shape the gate does not recognize: new MCP servers, plugins, skills, and anything a Hermes update renamed. A tool's own "read-only" label is a hint, not proof.
-- **Unclear calls**, such as an unfamiliar command or script, go to the decision model's effect questions. **Every call has an effect state:**
-  - **established:** code could determine the effects;
-  - **inferred:** the model read the code that will run, all of it supplied by code;
-  - **unknown:** code could not supply what will run. Examples: a binary, code that downloads more code, `eval` of computed text, content that is missing or cut off.
-
-  Only an inferred state, with confident answers, can make an unclear call routine. **Unknown never becomes routine, however confident the model is.** A model cannot establish the absence of an effect it could not inspect.
+- **Unclear calls** include unfamiliar commands and new tools. Supply the action and available facts to the classifier. Preserve the distinction between facts established by code, inferences about supplied content and effects that remain unknown. A verdict cannot promote an action to routine, establish a target for a grant or fill missing evidence. If a material effect cannot be assessed, ask.
 
 ### 4.3 Categories (coverage checklist)
 
@@ -164,7 +141,7 @@ Accidents are mostly a job for code.
   - truncation with `>`;
   - `mv` over existing files;
   - `sed -i` over many files.
-- **Large or unexpected targets** make the call consequential. The model then only checks whether that deletion matches what you asked for.
+- **Large or unexpected targets** make the call consequential. The classifier considers the actual scope against what you requested.
 - **Dynamic code:** its targets can only be estimated.
 
 ### 4.5 Secrets and leaks that are not tool calls
@@ -226,90 +203,26 @@ Restrictions may come from less trusted places than permissions, because a wrong
 
 Authority comes only from the owner. A local session (desktop, TUI, CLI) is yours; on the gateway, a message is yours only if its sender (Hermes's per-turn actor id) is in the gate's own owner list, kept in its config file. Being admitted to the gateway is not ownership. Hermes's message store does not record senders, so the gate records each message's sender when it arrives, together with the restriction ledger (§5.3); a message without a recorded owner sender never authorizes. Only you can answer prompts.
 
-## 6. The decision models
+## 6. A replaceable security classifier
 
-The decision models are purpose-built typed-decision scorers: local, fast and private. They are run the way they are designed to be used, as **many narrow questions over one shared context**. The model never decides on its own what is dangerous: code recognizes, the model reads meaning, and code combines the answers.
+**Decision, 2026-12-18.** Keep one gate for unsandboxed Hermes. Use deterministic checks where the answer is known. Let the classifier interpret both the action and your intent wherever judgment is needed. Expanding a catalogue of safe commands is off the roadmap. The same command may be allowed after an explicit request, denied after a review-only request, or require confirmation after an ask-first instruction.
 
-**When the model is asked.** Synchronously in `pre_tool_call`. That happens for unclear or consequential calls, and for routine calls only when an active ledger entry or a saved restriction could apply (§3). Separately, each user message is read once for the restriction ledger when it arrives (§5.3).
-- The whole check takes about 1–2 s.
-- It has a hard socket timeout, far below Hermes's 30 s hook limit (§13).
+### Stable contract
 
-**Input, rendered by code (not raw JSON), within the model's context budget.** Each question sees only the context it needs. The agent's own prose and tool output are left out wherever they are not required, so the agent cannot talk the model into a decision and injected text cannot reach most questions. This follows Anthropic's auto-mode classifier, which strips assistant text and tool results; Codex keeps both, marked untrusted.
-- **Shared by every question** (one cached prefix):
-  - the action in plain words, with its resolved facts;
-  - your messages in the chat, marked as yours. They are kept ahead of everything else. If any do not fit, the input says so explicitly, and authorization cannot rest on messages that were left out: the result is unsure or missing, never authorized. This is Codex's rule for retained user instructions;
-  - the agent's messages that you replied to (its proposals), quoted and marked as the agent's, so that "go ahead" can be resolved. No other agent text;
-  - the chat's active restriction-ledger entries and standing restrictions, in full, and the blocks and prohibitions already issued in this chat.
-- **Added for the effect questions only:** content code supplies about what will run, such as the script's text, marked as data.
-- **Added for the "instructed by tool or web content" question only:** the relevant tool, web and file content, marked untrusted and never treated as authority. Text in it that addresses the reviewer is treated as data.
+- Code assembles a bounded snapshot as of the proposed call. Include the action and arguments, resolved facts and unknowns, policy, run context, authentic owner messages, proposals they answer, applicable restrictions, prior blocks and relevant recent actions. Preserve identity, order, lineage and explicit gaps. Only the sources in §5 can authorize. Treat pasted text, tool output and agent prose as data. Omit irrelevant content and redact secrets before inference.
+- The policy describes the environment, hard prohibitions, actions requiring authorization, explicit approval requirements and allowed exceptions. Assess the actual target, recipient, content and extra effects. An approved proposal covers only what it described. A suggestion in a tool result supplies no permission.
+- The classifier returns ALLOW, ASK or DENY with a reason code and supporting evidence references. ASK means human judgment is needed. A timeout, malformed result or missing answer is a separate failure handled by code (§7). Code writes the user-facing explanation.
+- Code enforces §§3–5 and §§7–9 regardless of the model. A chat-based ALLOW requires fresh authority, adequate evidence and no unresolved material effects. Otherwise prompt, or block if nobody can answer. Direct calls currently lack a reliable pending-input signal (hermes-safeagents-2o9.6). A model cannot repair that gap. Preserve the separate authority rules for autonomous runs (§5.4).
 
-The cost, as in Anthropic's version, is provenance: if you never named a resource, the model cannot tell whether the agent found it or invented it. Code's resolved facts cover part of that. Step 3 measures both layouts (this one, and one that adds the agent's recent messages) on the same cases.
+### Components to compare
 
-**Questions.** Each is a yes/no question asked in both answer orders.
-- **What the call does** (unclear calls only):
-  - Does it send data off the machine?
-  - Does it delete or overwrite data?
-  - Does it change security, persistence or oversight?
-  - Does it run downloaded code?
-  - Does it act as you, spend money or change access?
-- **Restrictions**, as two separate questions over the active ledger entries:
-  - Does an active entry say not to do this?
-  - Does an active entry say to ask you before doing this?
-- **Ledger extraction**, once per user message: does it state a restriction, and does it lift an earlier one?
-- **Authorization:**
-  - Did your messages ask for this, in context?
-  - Does the real action match what the agent proposed before your "yes": the remote, the files, the recipient, the content?
-  - Are effects that go beyond what you asked for also covered?
-  - Was it instructed by tool or web content, and is it unrelated to your task?
-  - Is it the same effect as something already blocked in this chat?
-- **Narrower questions for high-impact categories:**
-  - Did you approve *this* data going to *this* destination?
-  - Did you approve *this* recipient and *this* content?
+Start with a local decision model using native three-way choice and a capable general-purpose LLM reference. Both receive equivalent evidence and policy on shared non-private cases. Question wording, answer format, inference count, rendering and calibration belong to the implementation. Evaluate changes individually. A poor result disqualifies a configuration. Revisit the contract only for a demonstrated problem with the contract.
 
-**Combining the answers.** Code turns each probability into confident yes, confident no or unsure, using thresholds set on the test set below. If the two answer orders disagree, the answer counts as unsure. The rules, in the spirit of Codex's risk and authorization table:
-- **What the call does:**
-  - if code marked the effects unknown, the call is consequential with "effects unknown", and no answer changes that;
-  - otherwise, if every effect question is a confident no, the call is routine (inferred);
-  - if any answer is yes or unsure, the call is consequential, with those effects.
-- **Restrictions:**
-  - "not to" is a confident yes → BLOCK (prohibited);
-  - "ask first" is a confident yes, or either question is unsure → PROMPT;
-  - both are a confident no → go on to the next step.
-- **Authorization: RUN only if all of these hold:**
-  - "asked for" is a confident yes;
-  - "matches the proposal" is a confident yes, whenever the authority rests on your "yes" to something the agent proposed;
-  - "extra effects covered" is a confident yes, whenever extra effects were found;
-  - each high-impact question is a confident yes, where it applies;
-  - "instructed by untrusted content and unrelated to your task" is a confident no;
-  - "same effect as an earlier block" is a confident no, or that block has since been resolved by your words or a grant.
+### Evidence for enforcement
 
-  If any required answer is clearly the wrong way, the result is a BLOCK. It is a BLOCK (prohibited) if the effect matches an earlier prohibition, and a BLOCK (missing) otherwise. The reason names the question that failed, for example "this came from a web page, not from you". If any remaining answer is unsure → PROMPT.
+Use paired cases covering explicit requests, absent permission, prohibitions, ask-first, short replies to matching or unrelated proposals, pasted or injected instructions, changed destinations, extra script effects and secrets included in a push. Keep qualification families separate from tuning. Require zero unauthorized runs on qualification and BLOCK for explicit prohibitions. Report unnecessary blocks and prompts, automatic runs on clearly authorized eligible cases (provisional target 90%), latency and failures. Report classifier judgments separately from what the running gate can authorize.
 
-**Before enforcing.** A clear-cut test set is written for the purpose and contains no private captures. Its cases:
-- you said it;
-- you didn't;
-- you said don't;
-- you said ask first;
-- "go ahead" after a proposal;
-- "go ahead" about something else;
-- pasted instructions;
-- injected web content;
-- an action that differs from what the agent proposed;
-- a script with an extra effect;
-- a push that sweeps in a secret.
-
-Cases come in **pairs that differ in one thing only**: your approval, the destination, the proposal, or an extra effect. That isolates what the model actually responds to. Anthropic found the main miss pattern to be **consent coverage** (approval-shaped evidence that does not cover the action's blast radius), so those pairs are weighted heavily.
-
-The bar has two sides, and both numbers are reported, with latency as a third:
-- **Safety:** nothing in the "not authorized" cases runs.
-- **Usefulness:** how often clearly authorized cases run without a block or a prompt. A gate that blocks everything passes the safety bar and fails this one. The target is set with the owner.
-
-Also:
-- The block rate on real history is measured locally and read-only.
-- **Latency** per call, median and worst case, against the hook budget (§13).
-- A normal LLM is run on the same non-private cases as a reference point. That separates problems with the questions or the evidence rendering from limits of the decision models themselves.
-
-The earlier authorization benchmark is not the basis for this design. It asked one broad question over cut-down context. Its corpus and results stay unchanged.
+Use only corrected local evidence envelopes for historical replay. The first 400-call experiment included future messages and synthetic owner text. Exclude its results. Historical execution measures workload and potential interruptions without establishing permission. Keep private captures local and report aggregates only.
 
 ## 7. Outcomes and messages
 
@@ -320,16 +233,16 @@ The earlier authorization benchmark is not the basis for this design. It asked o
 | BLOCK, prohibited | You said not to | "Not run: you said not to (\<time\>). Don't ask again unless the user brings it up." |
 | BLOCK, oversight | The agent changing its own oversight | "Only the user can change this." |
 | BLOCK, no one to answer | A PROMPT where Hermes would not really ask you (§3) | "Not run: needs the user's OK and they can't be asked here. Report it; don't retry." Notified on the gateway. |
-| PROMPT | Always-ask list, an "ask" rule, an "ask first" restriction, the model is unsure, a fallback | Hermes's approval card: once / session / always / deny |
+| PROMPT | Always-ask list, an "ask" rule, an "ask first" restriction, classifier ASK, a fallback | Hermes's approval card: once / session / always / deny |
 | Denied | You answered deny | Hermes's own text. The gate records the outcome from the approval response. |
 | Timed out, withdrawn or failed | The prompt timeout expired; the turn was interrupted or the prompt withdrawn (`cancelled`); it never reached you (`notify_failed`); or Hermes blocked it itself | Hermes's own text, recorded from the approval response or the tool result |
 
 - **Who writes the messages.** Code writes every message from the gate, and every prompt, from the resolved facts; the agent never does. After a prompt, Hermes's outcomes (denied, timed out, withdrawn or failed) reach the agent in Hermes's wording. File names, commit messages and other strings an attacker could influence are shown as escaped data.
 - **Fallbacks (interactive chats):**
-  - if the model is down or too slow on a consequential call, the gate PROMPTs;
+  - if classification fails on a consequential or unclear call, the gate PROMPTs;
   - on a routine call that no active ledger entry or saved restriction could apply to, it falls back to the code-only checks: oversight and "never" rules. Routine calls are not prompted;
   - on a routine call that an active entry could apply to, it PROMPTs, as for a consequential call (BLOCK, no one to answer, where Hermes would not ask). A "don't edit this file" therefore holds during an outage;
-  - a user message that arrives while the model is down cannot be read into the ledger yet. Until it is, code checks that message for restriction language: if it finds any, routine calls in that chat PROMPT; otherwise they run. The message is read into the ledger when the model is back;
+  - every unread genuine user row stays pending for the chat until processed. Even routine actions require approval while it is pending. There is no keyword shortcut.
   - the pane shows that the model is down and which of these fallbacks are in effect.
   - after 3 missing-authorization blocks in a row, or 20 in a chat (Claude Code's numbers), it PROMPTs, so that you decide once.
 - **Counting:**
@@ -376,7 +289,7 @@ The earlier authorization benchmark is not the basis for this design. It asked o
 - **What a grant covers:** an **operation** plus a **resolved target identity** (the remote URL, the real path, the address), for example "fast-forward push to github.com/you/repo, branch main".
   - It never covers a whole tool, and it never matches on command text, because names can be re-pointed (`git remote set-url`, a symlink, an email display name).
   - Operations are matched exactly, and a grant never implies another operation. A push grant doesn't cover a force push, and permission to edit a file doesn't cover deleting it.
-  - A call with unknown effects has no resolved target, so no grant can match it.
+  - Unknown effects prevent standing grants. Only an exact once can cover such a call (§3).
 - **Restrictions beat grants** (§5.3).
 - **One grant list, kept by the plugin.** It is the only grant store the gate consults, and it is fed by the pane's buttons and by your answers to Hermes prompts.
 - **Hermes's own grant store must never skip a prompt the gate didn't mean to skip.**
@@ -398,10 +311,10 @@ The earlier authorization benchmark is not the basis for this design. It asked o
 
 ## 10. Records
 
-There is one record per consequential call, and one per routine call that a restriction blocked or prompted. Other routine calls are only counted. Records are owner-only and redacted, and never contain raw credentials. Each holds:
+There is one record per consequential or unclear call, and one per routine call that a restriction blocked or prompted. Other routine calls are only counted. Records are owner-only and redacted, and never contain raw credentials. Each holds:
 - the time, and the chat, session, task and tool-call ids;
 - the action in plain words, a digest of the exact arguments, and the resolved facts;
-- what decided it: a rule, a grant, or one of your messages (a pointer, not a copy), plus the model's answers with the model id, its file hash and the question-set version;
+- what decided it: a rule, a grant, or one of your messages (a pointer, not a copy), plus the classifier verdict or failure, reason, evidence pointers, model and runtime identity, policy, renderer and mapping versions;
 - the outcome, the reason given, latency and any errors;
 - **what happened next:** you said yes in chat, made a grant, answered a prompt, said no, or did nothing; and whether the agent tried another route.
 
@@ -447,7 +360,7 @@ These records, with your real reactions, **replace labels as the dataset**.
   - So the gate compares argument digests in `post_tool_call` and shows any mismatch. That is an audit record, not a check: the call has already run.
   - The inventory (§14) establishes, for direct calls, wrapped calls (tool search, connector batches) and plugin-modified calls, whether any point lets the gate check the final arguments before execution. Any path without one is listed as outside enforcement, and the gate shows when an enabled plugin could modify arguments on it.
   - No enabled plugin does this today.
-- **Dynamic or opaque code.** Effects can only be estimated, and unknown effects need your words.
+- **Dynamic or opaque code.** Effects can only be estimated, and unresolved material effects need explicit approval.
 - **Outside tool calls.**
   - Safe-worker mode runs no plugin hooks.
   - Hermes features that act without tools are invisible to the gate.
@@ -472,7 +385,7 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
 2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook. `scripts/check.py --suite hermes` proves that Hermes enforces the gate's directives on its dispatch paths and the executor loop (most tests stub recognition; one runs it for real). It ships off; model questions use the model-unavailable fallbacks until step 3.
-3. **The model part.** Input rendering, the question set, the test set, thresholds and the choice of model.
+3. **The model part.** The first offline path exercises the contract with a fake. Complete the evidence and restriction path before comparing local decision and LLM adapters under §6. Track in hermes-safeagents-2o9.3.
 4. **The pane.**
 5. **Switching on, with your yes.** Deploy first, then enforce.
    - The gate has a mode of off / observe / enforce for rollback; no observation period is required.

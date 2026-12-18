@@ -6,6 +6,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- Security gate, step 3 (offline only). Scripted classifiers can exercise the tool hook on synthetic owner messages. The gate checks verdict references, freshness and effects, and records the difference between a request for approval, an unusable allowance and a failed check. Live registration is unchanged.
+
 - Background turns in the pane (OpenSpec `pane-background-turns`): calls Hermes makes on its own, such as the skill and memory review after a turn, are shown under "Background review" (subagent and cron runs: "Background task"), never under your last message; everything else, compaction continuations included, stays under yours. Native tool rows record a text-free `task_shape` for this. `skill_manage` and `memory` calls preview their operations (`patch hermes-agent`, `add user`). The review's own arguments are never stored by Hermes, so its calls still show no target.
 
 - Security gate, step 2: the code part (OpenSpec `gate-code`; hermes-safeagents-2o9.2), in `gate/`. **Ships off**: nothing is registered until the gate's own owner-only config says `observe` or `enforce`, and switching it on needs the owner.
