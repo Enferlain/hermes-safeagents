@@ -8,9 +8,9 @@
 
 ## 2. Evidence and restrictions
 
-- [ ] 2.1 Render bounded as-of evidence from the collector. Reject synthetic owner rows, future messages, unrelated branches and invalid references. Test compaction, replies to proposals, injection, redaction and missing data.
-- [ ] 2.2 Wire a bounded ledger worker for every genuine message. Test pending on failure, overflow and eviction, per-entry applicability and owner-only lifting, including grants, routine calls, cron, reviews and delegation.
-- [ ] 2.3 Enforce freshness and request identity at consumption. Test queued input, unknown direct-call state, eligible nested calls, late replies and changed arguments. Keep direct-call chat authorization dependent on hermes-safeagents-2o9.6.
+- [x] 2.1 Render bounded as-of evidence from the collector. Reject synthetic owner rows, future messages, unrelated branches and invalid references. Test compaction, replies to proposals, injection, redaction and missing data.
+- [x] 2.2 Wire a bounded ledger worker for every genuine message. Test pending on failure, overflow and eviction, per-entry applicability and owner-only lifting, including grants, routine calls, cron, reviews and delegation.
+- [x] 2.3 Enforce freshness and request identity at consumption. Test queued input, unknown direct-call state, eligible nested calls, late replies and changed arguments. Keep direct-call chat authorization dependent on hermes-safeagents-2o9.6.
 
 ## 3. Interchangeable implementations
 

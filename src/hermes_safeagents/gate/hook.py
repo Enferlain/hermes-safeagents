@@ -123,7 +123,19 @@ class Gate:
         facts = recognize(tool, args, ctx)
         # Restrictions come from whatever chat evidence exists (they only restrict); grants, once and
         # chat messages need the ids they depend on.
-        evidence = self._evidence(session, chat)
+        worker = getattr(self.collector, 'ledger_worker', None)
+
+        def read_evidence():
+            if worker is not None:
+                return self.collector.authority(session, chat, task_id=task, api_request_id=ids['api_request_id'],
+                                                owners=snapshot.owners)
+            return self._evidence(session, chat)
+
+        evidence = read_evidence()
+        expires = started + min(budget, self._budget) - 0.05
+        before = F.digest(evidence) if worker is not None or self.classifier is not None else None
+        if worker is not None:
+            evidence = worker.resolve(evidence, facts, args, expires, self._redact)
         own_line = bool(self.collector) and self.collector.is_own_line(session, task, chat)
         scope = A.Scope(chat=chat, task_id=task, own_line=own_line)
         grants = [g for g in snapshot.grants if g.get('level') != 'once' or call_id]
@@ -139,17 +151,17 @@ class Gate:
                                 cron_record=A.cron_authority(snapshot.cron, job) if job else None)
         decision = D.decide(situation, self.memory)
         # Run inference only at the existing unavailable fallback. No adapter is registered live.
+        assessment = None
         if self.classifier is not None and decision.fallback == 'model-unavailable' and run_kind == 'chat':
-            expires = started + min(budget, self._budget) - 0.05
-            before = F.digest(evidence)
             assessment = C.evaluate(self.classifier, situation, args, snapshot.owners, expires, self._redact)
-            current = self._evidence(session, chat)
-            # Never offer approval against a changed action or obsolete rules. A queued
-            # steer can invalidate authorization even before the collector sees a new row.
+        if assessment is not None or worker is not None:
+            current = read_evidence()
+            # A queued steer can invalidate authorization before the collector sees a new row.
             if (self.store.load() != snapshot or F.digest(kw.get('args')) != args_digest
                     or F.digest(current) != before):
                 decision = D.gate_error()
-                decision.assessment = C.Assessment(C.Failure('changed'), assessment.elapsed_ms)
+                if assessment is not None:
+                    decision.assessment = C.Assessment(C.Failure('changed'), assessment.elapsed_ms)
             else:
                 situation.fresh = fresh and A.is_fresh(current, session, ids['api_request_id'],
                                                        bridge.pending_owner_input())

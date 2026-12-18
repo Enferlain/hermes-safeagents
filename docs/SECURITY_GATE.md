@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Status on 2026-12-18.** Inventory and the code gate are complete. The gate ships off. Step 3 has an offline classifier interface and scripted hook tests. The production evidence renderer, ledger worker and real adapters remain [planned](../openspec/changes/gate-model/tasks.md). The installed observation plugin predates the gate. See §14 for rollout.
+**Status on 2026-12-18.** Inventory and the code gate are complete. The gate ships off. Step 3 has a classifier interface, request-specific evidence and a bounded restriction worker tested with scripted adapters. [Model integration and qualification](../openspec/changes/gate-model/tasks.md) remain pending. The installed observation plugin predates the gate. See §14 for rollout.
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 
@@ -189,6 +189,8 @@ Restrictions may come from less trusted places than permissions, because a wrong
 - a chat's restrictions are read from its stored history, all compacted parts included (evidence snapshots and `state.db`), never from the model's compacted context. Compaction therefore cannot drop one;
 - the pane can turn a chat restriction into a rule;
 - older chats are not scanned.
+
+**Implementation status (step 3).** With a worker attached, the collector passes genuine rows from the observed history window to an in-memory queue without filtering by keywords. The latest session, task and API request must match. Observed compaction links freeze the inherited row set. The classifier receives immediate assistant proposals separately from owner text. The worker keeps at most 200 entries per chat, with a 256-item queue. Missing history, conflicting row identities, overflow and unreadable content can keep a chat pending. Message and proposal text are each limited to 4,096 characters. The worker adds no message text to telemetry. It does not reconstruct unobserved history from the database. Live registration still uses the step 2 keyword fallback until the model integration is ready.
 
 ### 5.4 Hermes's autonomous runs
 
@@ -385,7 +387,7 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
 2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook. `scripts/check.py --suite hermes` proves that Hermes enforces the gate's directives on its dispatch paths and the executor loop (most tests stub recognition; one runs it for real). It ships off; model questions use the model-unavailable fallbacks until step 3.
-3. **The model part.** The first offline path exercises the contract with a fake. Complete the evidence and restriction path before comparing local decision and LLM adapters under §6. Track in hermes-safeagents-2o9.3.
+3. **The model part.** The offline path exercises the collector, restriction worker and classifier through the hook. Next compare local decision and LLM adapters under §6. Track in hermes-safeagents-2o9.3.
 4. **The pane.**
 5. **Switching on, with your yes.** Deploy first, then enforce.
    - The gate has a mode of off / observe / enforce for rollback; no observation period is required.

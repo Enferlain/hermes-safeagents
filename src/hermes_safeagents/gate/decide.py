@@ -203,12 +203,18 @@ def decide(situation: Situation, memory: BlockMemory) -> Decision:
     never = A.never_matches(rules, facts)
     if never:
         return _block(PROHIBITED, situation, 'never rule', [f'rule:never:{e.get("operation")}' for e in never])
+    restrictions = A.active_restrictions(situation.evidence or {})
+    for entry in restrictions:
+        if entry.get('applies') and entry.get('kind') == PROHIBITED:
+            return _block(PROHIBITED, situation, 'active chat prohibition', ['ledger:' + entry['row_key']], when='chat')
     # 4. ask rules, the always-ask list and pending ledger entries prompt, routine calls included.
     asks = A.ask_matches(rules, facts)
     if asks:
         return _prompt(situation, 'ask', 'an ask rule or the always-ask list',
                        [f'rule:ask:{e.get("operation")}' for e in asks])
-    restrictions = A.active_restrictions(situation.evidence or {})
+    for entry in restrictions:
+        if entry.get('applies') and entry.get('kind') == 'ask':
+            return _prompt(situation, 'ask', 'the owner requested approval', ['ledger:' + entry['row_key']])
     if restrictions:
         return _prompt(situation, 'fallback', 'a restriction in this chat could apply',
                        [f'ledger:{e.get("row_key")}' for e in restrictions], fallback='restriction-pending')

@@ -440,8 +440,27 @@ def _row_key(message):
     return 'sha:' + _sha(f"{message.get('timestamp')}|{_content_text(message)}")
 
 
+def _complete_text(message, limit):
+    """Unlike the observation preview, a partial row must never clear a pending check."""
+    content = message.get('content')
+    if not isinstance(content, str):
+        if not isinstance(content, list) or len(content) > 1000:
+            return None
+        if any(not isinstance(b, dict) or b.get('type') != 'text' or not isinstance(b.get('text'), str)
+               for b in content):
+            return None
+        if sum(len(b['text']) for b in content) + 2 * (len(content) - 1) > limit:
+            return None
+    text = _content_text(message, limit + 1)
+    if not text.strip() or len(text) > limit or redact(text)[1]:
+        return None
+    return text
+
+
 class EvidenceCollector:
-    def __init__(self, telemetry, classifier=None, prompts=None, injection_plugins=None):
+    def __init__(self, telemetry, classifier=None, prompts=None, injection_plugins=None, *, ledger_worker=None):
+        self.ledger_worker = ledger_worker
+        self._inherited = collections.OrderedDict()
         self.telemetry = telemetry
         self.started = time.time()
         # Callable returning plugins allowed to inject messages; unknown means every arrival is unverified.
@@ -640,7 +659,7 @@ class EvidenceCollector:
     @staticmethod
     def _new_chat():
         return {'arrivals': collections.OrderedDict(), 'ledger': [], 'processed': {}, 'last_request': None,
-                'ledger_truncated': False}
+                'ledger_truncated': False, 'entries': [], 'visible': set(), 'request': None}
 
     def _chat(self, key):
         chat = self._chats.pop(key, None)
@@ -650,13 +669,16 @@ class EvidenceCollector:
         self._chats[key] = chat
         while len(self._chats) > SESSION_VIEWS:
             victim, evicted = self._chats.popitem(last=False)
-            if evicted['ledger'] or evicted['ledger_truncated']:  # forgetting a restriction must not lift it
+            if evicted['entries'] or evicted['ledger'] or evicted['ledger_truncated']:  # forgetting a restriction must not lift it
                 self._bounded_put(self._evicted_restricted, victim, True, EVICTED_CHATS)
         return chat
 
     def _learn_conversation(self, session_id, conversation_id):
         """Record the chat id and fold state kept under the session's earlier key into it."""
         old = self._chat_key(session_id)
+        if self.ledger_worker is not None and old != conversation_id and session_id in self._conversations:
+            # Never migrate a previously bound chat to another lineage on a tool call.
+            return
         self._bounded_put(self._conversations, session_id, conversation_id, SESSION_VIEWS * 4)
         if old == conversation_id:
             return
@@ -668,6 +690,13 @@ class EvidenceCollector:
         target['ledger_truncated'] = target['ledger_truncated'] or truncated
         if source is None:
             return
+        if self.ledger_worker is not None:
+            if target['entries'] and source['entries']:
+                # Two independently observed histories cannot safely grant authority after a merge.
+                target['ledger_truncated'] = True
+            target['entries'] = (target['entries'] + source['entries'])[-LEDGER_PER_CHAT:]
+            target['visible'] = source['visible']
+            target['request'] = source['request']
         for key, arrival in source['arrivals'].items():
             if key not in target['arrivals']:
                 self._bounded_put(target['arrivals'], key, arrival, ARRIVALS_PER_CHAT)
@@ -699,7 +728,8 @@ class EvidenceCollector:
         entries.remove(near[0])
         return near[0][0]
 
-    def _observe_authority(self, session_id, api_request_id, real, initiated_by, platform):
+    def _observe_authority(self, session_id, api_request_id, real, initiated_by, platform,
+                           task_id=None, history=(), truncated=False):
         """Arrival records and code-only ledger entries for new genuine rows; mark the request processed.
         Synchronous and in memory, so the gate's freshness check never waits for the writer."""
         try:
@@ -707,13 +737,42 @@ class EvidenceCollector:
         except Exception:
             injectors = frozenset({'unknown'})
         channel = 'local' if platform in LOCAL_PLATFORMS else ('gateway' if platform else 'unknown')
+        worker = self.ledger_worker
+        if worker is not None:
+            from ..gate import ledger
+            proposals = {}
+            previous_message = None
+            for row in history:
+                if isinstance(row, dict) and row.get('role') == 'user' and previous_message is not None:
+                    proposals[id(row)] = previous_message
+                previous_message = row if isinstance(row, dict) and row.get('role') == 'assistant' else None
         arrivals = []
         with self._views_lock:
             chat = self._chat(self._chat_key(session_id))
             previous = chat['last_request']
+            if worker is not None:
+                # Do not let a request arriving during collection see a partial snapshot.
+                chat['request'] = None
+                chat['visible'] = set(self._inherited.get(session_id, ()))
+                if (truncated or api_request_id in chat['processed'].get(session_id, ())
+                        or (session_id in self._parents and session_id not in self._inherited)):
+                    chat['ledger_truncated'] = True
+                existing = {e.message.key: e for e in chat['entries']}
+                seen = set()
             for message in real:
                 key = _row_key(message)
+                if worker is not None:
+                    if key in seen:
+                        chat['ledger_truncated'] = True
+                    seen.add(key)
                 if key in chat['arrivals']:
+                    if worker is not None:
+                        entry = existing.get(key)
+                        if (entry is None or entry.message.text != _complete_text(message, ledger.MAX_TEXT)
+                                or entry.message.timestamp != _epoch(message.get('timestamp'))):
+                            chat['ledger_truncated'] = True
+                        elif entry.message.session == session_id:
+                            chat['visible'].add(key)
                     continue
                 text = _content_text(message)
                 stamp = _epoch(message.get('timestamp'))
@@ -725,7 +784,24 @@ class EvidenceCollector:
                            'historical': historical, 'unverified': bool(injectors), 'injected': injected}
                 self._bounded_put(chat['arrivals'], key, arrival, ARRIVALS_PER_CHAT)
                 arrivals.append(arrival)
-                if injected != 'task' and RESTRICT.search(text):
+                if worker is not None:
+                    observed = time.time()
+                    private = dict(arrival)
+                    if (self._classifier is fallback_is_real_user or stamp is None or stamp > observed
+                            or not fallback_is_real_user(message)):
+                        private['unverified'] = True
+                    proposal = proposals.get(id(message))
+                    reply_to = _complete_text(proposal, ledger.MAX_TEXT) if proposal else ''
+                    text = _complete_text(message, ledger.MAX_TEXT)
+                    complete = text is not None and reply_to is not None
+                    if not complete:
+                        private['unverified'] = True
+                    ledger.capture(chat, worker, private, session_id, text or '', reply_to or '', complete)
+                    chat['visible'].add(key)
+                    if len(chat['entries']) > LEDGER_PER_CHAT:
+                        del chat['entries'][0]
+                        chat['ledger_truncated'] = True
+                elif injected != 'task' and RESTRICT.search(text):
                     chat['ledger'].append({'row_key': key, 'timestamp': stamp, 'state': 'pending', 'kind': 'restriction',
                                            'historical': historical})
                     self._trim_ledger(chat)
@@ -733,6 +809,9 @@ class EvidenceCollector:
             if api_request_id:
                 processed.append(api_request_id)
             chat['last_request'] = time.time()
+            if worker is not None:
+                chat['visible'].intersection_update(e.message.key for e in chat['entries'])
+                chat['request'] = (session_id, task_id, api_request_id)
         return arrivals
 
     def _emit_arrivals(self, session_id, api_request_id, arrivals):
@@ -752,13 +831,18 @@ class EvidenceCollector:
         return (task_id == session_id or task_id in chain) and \
             (session_id == conversation_id or conversation_id in chain)
 
-    def authority(self, session_id, conversation_id=None):
+    def authority(self, session_id, conversation_id=None, *, task_id=None, api_request_id=None, owners=frozenset()):
         """A copy of the chat's arrival records, ledger and processed request ids, for the gate."""
         with self._views_lock:
             if session_id and conversation_id:   # never miss state kept under the session's earlier key
                 self._learn_conversation(session_id, conversation_id)
             key = conversation_id or self._chat_key(session_id)
             chat = self._chats.get(key)
+            if self.ledger_worker is not None:
+                from ..gate import ledger
+                if chat is None or self._chat_key(session_id) != key:
+                    return {'chat': key, 'ledger_truncated': True}
+                return {'chat': key, **ledger.view(chat, (session_id, task_id, api_request_id), owners)}
             if chat is None:
                 return {'chat': key, 'arrivals': [], 'ledger': [], 'processed': {},
                         'ledger_truncated': key in self._evicted_restricted}
@@ -836,7 +920,9 @@ class EvidenceCollector:
             with self._views_lock:
                 snapshots = self._view((session_id, task_id))['snapshots']
                 self._bounded_put(snapshots, api_request_id, snapshot, SNAPSHOTS_PER_TASK)
-            arrivals = self._observe_authority(session_id, api_request_id, real, initiated_by, _id(kw.get('platform')))
+            arrivals = self._observe_authority(session_id, api_request_id, real, initiated_by,
+                                               _id(kw.get('platform')), task_id, history[-HISTORY_WINDOW:],
+                                               len(history) > HISTORY_WINDOW)
         projection = None
         try:
             projection = _sha(task_text({'messages': wire}))
@@ -933,6 +1019,11 @@ class EvidenceCollector:
         carried = 0
         if old and new and old != new:
             with self._views_lock:
+                if self.ledger_worker is not None:
+                    parent = self._chats.get(self._chat_key(old))
+                    if parent and parent['request'] and parent['request'][0] == old:
+                        self._bounded_put(self._inherited, new, frozenset(parent['visible']), LINEAGE_LINKS)
+                        self._bounded_put(self._conversations, new, self._chat_key(old), SESSION_VIEWS * 4)
                 self._bounded_put(self._parents, new, old, LINEAGE_LINKS)
                 carried = self._carry_over(old, new)
         self._emit('compaction_rotation', old_session_id=old,

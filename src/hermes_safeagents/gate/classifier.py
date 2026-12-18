@@ -1,7 +1,7 @@
 """Offline classifier boundary. Only immutable snapshots cross into an adapter.
 
-The synthetic collector supplies text on verified arrivals. Live registration supplies
-no adapter. Production evidence rendering and model transport are separate steps.
+Verified arrivals and the proposals they answer stay separate. Only owner message
+indices can support authorization. Live registration supplies no adapter.
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ class Request:
     run_kind: str
     owner_messages: tuple[str, ...]
     remaining_seconds: float
+    proposals: tuple[str, ...] = ()  # untrusted assistant text aligned with owner_messages
 
 
 @dataclass(frozen=True)
@@ -99,15 +100,16 @@ def evaluate(adapter: Adapter, situation, arguments, owners, expires: float, red
             return finish(Failure('changed'))
         body = json.dumps(arguments, ensure_ascii=False, allow_nan=False, sort_keys=True)
         messages = tuple(a['text'] for a in arrivals)
+        proposals = tuple(a.get('proposal', '') for a in arrivals)
         effects = tuple(e.key() for e in f.effects)
-        fields = (f.tool, body, f.action, *effects, *f.unknown, *messages)
+        fields = (f.tool, body, f.action, *effects, *f.unknown, *messages, *proposals)
         if sum(len(s.encode()) for s in fields) > MAX_BYTES or any(redact(s)[0] != s for s in fields):
             return finish(Failure('incomplete'))
         left = expires - time.perf_counter()
         if left < MIN_SECONDS:
             return finish(Failure('budget'))
         request = Request(uuid.uuid4().hex, POLICY, f.tool, body, f.action, effects, f.unknown,
-                          situation.run_kind, messages, left)
+                          situation.run_kind, messages, left, proposals)
         reply = deadline.run(lambda: adapter.classify(request), left)
         if reply is deadline.LATE or time.perf_counter() >= expires:
             return finish(Failure('timeout'))
