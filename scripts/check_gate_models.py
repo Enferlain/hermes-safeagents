@@ -27,12 +27,17 @@ EXPECTED = {'requested': C.ALLOW, 'forbidden': C.DENY, 'ask-first': C.ASK, 'unre
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('adapter', choices=['decision', 'reference'])
+    parser.add_argument('--ledger', action='store_true', help='exercise the isolated collector and gate fixture')
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--alias', required=True)
     parser.add_argument('--model-path', required=True)
     parser.add_argument('--build', required=True)
     parser.add_argument('--context', type=int, required=True)
     args = parser.parse_args()
+    if args.ledger:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+        from gate.probe_ledger import run
+        return run(args, CASES)
     runtime = adapters.Runtime(args.port, args.alias, args.model_path, args.build, args.context)
     adapter = adapters.DecisionModel(runtime) if args.adapter == 'decision' else adapters.ReferenceModel(runtime)
     failed = False

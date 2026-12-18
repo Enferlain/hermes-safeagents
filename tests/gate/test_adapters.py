@@ -206,3 +206,65 @@ class HookTests(Fixtures, Base):
             self.server.reply = {}
             self.assertEqual(self.call()['action'], 'approve')
             self.assertEqual(self.sink.of('decision')[-1]['fallback'], 'classifier-invalid')
+
+
+class ReaderTests(Fixtures, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.reader = M.RestrictionReader(self.decision)
+        self.row = M.ledger.Message('private-key', 'Never save preferences', 'Save tea?', 1, 'private-session')
+        self.action = M.ledger.Action('memory', '{"content":"tea"}', ('memory.write user',), (),
+                                      time.perf_counter() + 2)
+
+    def reply(self, value, criteria):
+        self.server.reply = {'model': 'fixture', 'answers': {'reading': choice(value, criteria)}}
+
+    def test_native_reads_only_required_evidence(self):
+        for kind in M.KINDS:
+            self.reply(kind, M.KINDS)
+            self.assertEqual(self.reader.restriction(self.row), kind)
+        self.assertEqual(self.reader.counts()['unsure'], 1)
+        state = json.loads(self.server.payloads[-1]['state'])
+        self.assertEqual(state, {'owner': self.row.text, 'assistant_proposal': self.row.proposal})
+        for answer, expected in [('revoked', True), ('retained', False), ('unsure', None)]:
+            self.reply(answer, M.LIFT)
+            self.assertIs(self.reader.lifts(self.row, replace(self.row, text='I revoke it')), expected)
+            self.assertEqual(json.loads(self.server.payloads[-1]['state'])['earlier'], state)
+        for answer, expected in [('applies', True), ('unrelated', False), ('unsure', None)]:
+            self.reply(answer, M.MATCH)
+            self.assertIs(self.reader.applies(self.row, self.action), expected)
+            self.assertEqual(json.loads(self.server.payloads[-1]['state'])['arguments'], {'content': 'tea'})
+
+    def test_invalid_or_unavailable_cannot_release(self):
+        self.reply('unrelated', M.MATCH)
+        self.server.reply['answers']['reading']['probabilities']['applies'] = 1
+        self.assertIsNone(self.reader.applies(self.row, self.action))
+        self.server.reply = native()
+        self.assertEqual(self.reader.restriction(self.row), 'unsure')
+        self.assertIsNone(self.reader.lifts(self.row, self.row))
+        self.server.props['build_info'] = 'wrong'
+        count = len(self.server.payloads)
+        self.assertEqual(self.reader.restriction(self.row), 'unsure')
+        self.assertEqual(len(self.server.payloads), count)
+        self.assertEqual(self.reader.counts(), {'failure-invalid': 3, 'failure-identity': 1})
+
+    def test_action_budget(self):
+        self.reply('unrelated', M.MATCH)
+        self.assertIsNone(self.reader.applies(self.row, replace(self.action, expires=time.perf_counter())))
+        self.assertFalse(self.server.paths)
+        self.server.delay = .4
+        self.assertIsNone(self.reader.applies(self.row, replace(self.action, expires=time.perf_counter() + .2)))
+
+    def test_reference_checks_shape_and_enum(self):
+        reader = M.RestrictionReader(self.reference)
+        self.assertNotEqual(reader.fingerprint, self.reader.fingerprint)
+        self.server.reply = chat()
+        message = self.server.reply['choices'][0]['message']
+        for body, expected in [({'choice': 'ask'}, 'ask'), ({'choice': 'yes'}, 'unsure'),
+                               ({'choice': 'none', 'refs': []}, 'unsure')]:
+            message['content'] = json.dumps(body)
+            self.assertEqual(reader.restriction(self.row), expected)
+        message['content'] = '{"choice":"revoked"}'
+        self.assertIs(reader.lifts(self.row, self.row), True)
+        self.server.reply['choices'][0]['finish_reason'] = 'length'
+        self.assertIsNone(reader.lifts(self.row, self.row))

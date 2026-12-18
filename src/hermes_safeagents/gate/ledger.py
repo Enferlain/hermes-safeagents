@@ -34,6 +34,7 @@ class Action:
     arguments_json: str
     effects: tuple[str, ...]
     unknown: tuple[str, ...]
+    expires: float
 
 
 class Reader(Protocol):
@@ -114,7 +115,7 @@ class Worker:
             return evidence
         try:
             body = json.dumps(args, ensure_ascii=False, allow_nan=False, sort_keys=True)
-            action = Action(facts.tool, body, tuple(e.key() for e in facts.effects), facts.unknown)
+            action = Action(facts.tool, body, tuple(e.key() for e in facts.effects), facts.unknown, expires)
             parts = (action.tool, body, *action.effects, *action.unknown)
             if sum(len(s.encode()) for s in parts) > MAX_ACTION or any(redact(s)[1] for s in parts):
                 return evidence
@@ -135,6 +136,7 @@ class Worker:
         remaining = []
         for entry in evidence.get('ledger', ()):
             match = answers.get(entry['row_key']) if entry['state'] == 'active' else None
+            # Drop only a definite non-match. A retained row with applies=False still prompts.
             if match is not False:
                 remaining.append(dict(entry, applies=match is True))
         return dict(evidence, ledger=remaining)
