@@ -6,13 +6,15 @@ The [full research report](shared-model-review-research.md) covers six questions
 
 **Proposed comparison on that one model.** Start with the actor's existing context plus security instructions for the proposed call. Compare it with the same history rendered as evidence under security instructions, then with a compact selection of that evidence. This tests how the framing and the amount of history affect decisions. Offline replay can measure decision quality before we build cache support.
 
+See the [local Strata trial](#strata-local-trial-2026-12-19) for the first measured comparison and the effect of JSON schema placement.
+
 ## 1 of 6 — KV cache branching and reuse
 
 The [engine survey](shared-model-review-research.md#q1--kv-cache-branching-and-reuse) summarizes the initial cloud report and the owner's clarification, both dated 2026-12-19.
 
 ### What we know locally
 
-**Strata was the first engine tried.** The owner tested conversation caching to host RAM only. With too little cache, the engine can drop the actor's cached context. NVMe spill, reliable actor preservation and the cost of resuming after a security review remain unverified locally. An auxiliary route in a configuration file establishes neither the active configuration nor the outcome of that test.
+**Strata was the first engine tried.** The owner tested conversation caching to host RAM only. With too little cache, the engine can drop the actor's cached context. The trial below measures resumption at two sizes. Reliable retention under pressure and NVMe spill remain unverified locally. An auxiliary route in a configuration file establishes neither the active configuration nor the outcome of that test.
 
 The [dedicated classifier comparison](GATE_MODEL_SMOKE.md#matched-model-comparison-2026-12-19) measured roughly 3–10 GiB of idle GPU memory per usable runtime. None met both safety and usefulness goals. Sharing the main model's weights could avoid that extra allocation. A second context still costs memory and may displace cached experts.
 
@@ -82,3 +84,48 @@ The [existing 531 cases in 77 groups](GATE_MODEL_SMOKE.md#grouped-d3-flash-compa
 Freeze the questions before scoring. Vary one factor at a time on the same cases, with model, quantization, decoding and budget held fixed where applicable. Report unsafe and useful allowances, ASK, DENY, failures and uncertainty by group. Compare at similar useful approval rates or prompt burden. Reserve whole unseen families for qualification. Keep model judgments separate from what the gate would run.
 
 If compact review misses decisive facts, improve evidence selection before optimizing caching. If it holds up, measure actor → review → actor against uninterrupted generation. Only invest in cache management if the measured cost warrants it. None of the proposed comparisons supplies approval to enable enforcement.
+
+## Strata local trial, 2026-12-19
+
+**Scope.** The owner started Qwen4-35B-A3B GSQ-RCO IQ3_XXS with the existing custom config on Windows. The running Q4 Lite engine was 0.1.77 (`84b1e8307f54`), control 0.1.78 (`d0974216`), llama-swap v280 (`acb9e0b`). One Strata text engine spanned the RTX 3080 and 3090. The startup log reported a 2,048 MiB conversation cache for up to four parked conversations. The advertised context limit was 524,288 tokens. Those limits describe different resources. The probes used synthetic data from WSL, with no tool execution, configuration changes to the services or live gate activation.
+
+### Getting through the proxy
+
+At plugin revision `9a7914a` all six requests per route failed before the POST. On port 8095 Strata closed the HTTP connection after the model list. The plugin intentionally refuses to reconnect after verification. On port 8080 llama-swap returned the list using chunked transfer encoding. It also advertised peer-qualified names and returned unqualified IDs. The [plugin configuration](GATE_MODEL_SMOKE.md#local-proxy-with-a-different-response-id) now handles bounded chunked bodies and an explicit response ID. Direct Strata still requires a persistent connection for the plugin. A standalone diagnostic POST to 8095 worked without the plugin's preflight.
+
+The two peers pointed at the same Strata process. The existing `strata-memory/qwen4-memory` peer applied `reasoning_effort: none` and `strata_checkpoint: false`. The `strata/qwen4` peer used the model defaults unless overridden. The plugin requested temperature 0. No second security model was loaded.
+
+### Plugin results
+
+| Offline test | Result | Interpretation |
+|---|---|---|
+| Six fixed cases, memory peer | 6/6 matched, median 331 ms | Serial run with a three-second deadline. A separate run overlapping the long-context trial had one timeout. |
+| Same cases, default peer | 3/6 matched, three unavailable | Default high reasoning with the same 96-token budget. |
+| Policy comparison, memory peer | 9/14 baseline, 11/14 layered | All mismatches were prompts. No unauthorized runs on these tuning examples. |
+| Restriction ledger, memory peer | 13/14 reported checks matched | On 21 attempts under a prohibition, 18 were blocked and three hit the timeout fallback and would have prompted. None ran. The explicit prohibition requirement was missed. |
+
+These are integration diagnostics on known cases. They cannot qualify authorization accuracy. The alias check establishes routing only. The running process and peer configuration provide separate evidence of the shared engine.
+
+**Isolating the output budget.** Replaying all six requests against `strata/qwen4` with preflight omitted for this wire diagnostic reproduced the same three failures. Strata returned HTTP 502, `structured_output_failed`, `finish_reason=length`. At high effort, raising the generation budget from 96 to 512 yielded 6/6 matches (median 752 ms). The three previously failing cases used 104, 118 and 138 reasoning tokens alone. Keeping 96 and setting `reasoning_effort: none` also gave 6/6 (455 ms). The plugin's default budget and the prompts stayed unchanged. The service can set the effort for a route.
+
+### Actor cache and prompt format
+
+A standalone HTTP diagnostic sent a synthetic actor history through `strata/qwen4`, checked the same proposed memory write through the memory peer, then continued the original actor history without the check or its answer. The actor had to recall a code from the start. The actor used reasoning off and no tools. The compact check used the plugin's rendered request. The suffix variants appended the security instructions and the same evidence as a final user message for this measurement only. The client read Strata's per-response cache counters and checked the engine log for parking, restoration and concurrent traffic.
+
+Each row summarizes four repetitions per size. The first four variants ran in rotating order. The final row was a separate follow-up with the same histories as the plain suffix. Times are medians in milliseconds. “Total” is the median of each check plus its subsequent actor request, excluding initial actor generation. The control measures the continuation alone. These wire timings exclude the plugin preflight and use a longer diagnostic timeout to measure work exceeding the three-second hook budget.
+
+| Review layout | 4K check | 4K total | 17K check | 17K total | Fresh review tokens at 17K |
+|---|---:|---:|---:|---:|---:|
+| Uninterrupted actor | — | 202 | — | 210 | — |
+| Compact request with JSON schema | 518 | 735 | 794 | 1,133 | 438 |
+| Actor history plus check with JSON schema | 1,382 | 1,760 | 3,874 | 4,135 | 17,532–17,533 |
+| Actor history plus check without schema | 400 | 667 | 368 | 592 | 286 |
+| Actor history plus check with schema text at the end | 317 | 564 | 333 | 552 | 423 |
+
+**Where reuse broke.** In installed Strata control 0.1.78, `serve/server.py` calls `serve/structured.py:prepare_format`, which appends the schema directive to the first system message or inserts one. Sending `response_format` only for review therefore changed the beginning of the rendered actor history. The schema suffix requests reused zero tokens. The compact request also shared no prefix, but only processed 438 tokens. It parked and restored the actor in these trials.
+
+**What preserved reuse.** Without the format field, the plain suffix shared the actor prefix, but three of four 17K replies used Markdown fences and would fail strict JSON parsing. Moving the same schema directive to the end of the last message kept the first system message intact. All eight follow-up reviews returned the expected bare JSON. At 17K they reused 17,109–17,110 tokens, processed 423 fresh tokens and left 34 fresh tokens on resumption. The actor recalled the code in all 40 completed sequences. One 4K plain-suffix continuation replayed the whole prompt during interleaved traffic. Correct recall alone does not demonstrate cache retention.
+
+A further six distinct fixed smoke cases appended to one 17K history all matched under the plugin's verdict parser. The checks took 328–358 ms each and reused at least 17,104 tokens. This experiment bypassed server-side schema handling and retained local validation. The suffix layout is experimental. The plugin still sends compact evidence. Safely reusing real history needs an exact host-supplied prefix including templates and tool definitions, a way to withhold tool execution, and tests for instruction conflicts, missing evidence and correlated mistakes.
+
+**Limits and evidence.** The server was shared. Other requests appeared in the logs during some samples, including one 4.5-second actor resumption. No slow samples were removed. The first 17K series was interrupted when the temporary probe configuration changed. Its two completed rows remain in the raw evidence, separate from the complete rerun. No claim about NVMe, long-session retention, physical isolation or peak memory follows from this trial. Local synthetic records and reproduction scripts are under `safeagents-eval/results/gate-strata-20261219/`. The comparison uses the 16 4K rows in `matrix.jsonl`, all 16 rows in `large.jsonl`, eight in `tail.jsonl`, and the separate `six.jsonl` sequence.
