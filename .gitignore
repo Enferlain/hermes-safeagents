@@ -43,6 +43,10 @@
 !/scripts/check.py
 !/scripts/check_gate_models.py
 !/scripts/compare_gate.py
+!/scripts/compare_contexts.py
+!/scripts/probe_resumption.py
+!/scripts/report_contexts.py
+!/scripts/gate_workload.py
 !/scripts/compare_models.py
 !/scripts/report_gate.py
 !/scripts/deploy.py
