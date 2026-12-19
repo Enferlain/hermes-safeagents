@@ -194,3 +194,59 @@ The default mappings each made unsafe allowances in 15 of 16 domains. Layered 0.
 | Layered | 404.53 | 693.69 | 897.46 | `be0f97a933e522dc3163de21035e24786b9c9339ad0fb7b989bfe068aa73f1f1` |
 
 The local `paired.jsonl` SHA-256 is `b22e6eccf8f95bfb27636528acd324400871bfb6caeabc540fae6d98f7ad74bd`. The report rechecks the full evidence and reconstructs owner references from the recorded support scores. Subsequent runs also save the references directly. The per-row state hash covers the offline rendering, which differs from the live action snapshot. Retain interrupted outputs and use a new path for a fresh run.
+
+## Matched model comparison, 2026-12-19
+
+This comparison keeps the 531 cases, two prompts, empty layered environment, support mapping, thresholds, three-second budget and group splits from the [D3 Flash comparison](#grouped-d3-flash-comparison-2026-12-19). It reuses Flash's saved answers. No candidate sees the case labels or earlier predictions. No Qwen runs or question tuning. The dataset hash and the upstream revisions were checked again before inference.
+
+The [cross-model analysis](../scripts/compare_models.py) verifies the per-variant fingerprints against the frozen prompts and checks each case against the same source bytes. Feed it the pinned Parquet file and two or more uniquely named folders. Each folder needs `paired.jsonl` from the runner and a local `identity.json` with `model_alias`, `model_path`, `build_info` and `n_ctx` (top-level or under `default_generation_settings`). Record the model hash separately. Fingerprints check the configuration, not the contents of the weights. The overlap analysis uses unfiltered decisions only. A runtime failure never counts as an unsafe prediction. The tool reports complete-case counts and rejects entirely failed variants.
+
+Local paths below are relative to the sibling checkout's `results/`. Use the same environment as the selection runner.
+
+```bash
+results=../safeagents-eval/results
+models=$results/gate-models-20261219
+python scripts/compare_models.py "$data" "$results/gate-grouped-20261219/flash" \
+  "$models/mini" "$models/nano" "$models/native"
+```
+
+All GGUFs used Q8_0 and ran sequentially on the RTX 3080. D3 used full GPU offload and the llama.cpp settings above. The initial Mica run on that build returned unavailable on all 1,062 requests. It is retained under `gate-models-20261219/mica/` and excluded from prediction metrics. The native run used the same weights with Mica's own tokenizer, calibration and server on b11700, context 8192, two sequences, state cache and long-input mode off. A local wrapper exposed launch metadata on `/props` and left inference to the native handler. This is a comparison of model and runtime together. The original launch commands, identities, logs and outputs remain in the run folders.
+
+| Model file | Build | Idle MiB | Weight SHA-256 | Evidence folder |
+|---|---|---:|---|---|
+| vllm-d3-flash-Q8_0.gguf | b12236 | 10,373 | `c973672171ed0eec5fdc5928e13004368331cca7b61cc2f0f7e8734bfbd10ba7` | `gate-grouped-20261219/flash` |
+| vllm-d3-mini-Q8_0.gguf | b12236 | 6,113 | `a4639297e407dd58d28dd2d23d112f853d0a78d13cbe86cdb644d23c8a84e62f` | `gate-models-20261219/mini` |
+| vllm-d3-nano-Q8_0.gguf | b12236 | 3,211 | `a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9` | `gate-models-20261219/nano` |
+| mica-v0.5-4b-Q8_0.gguf | b12236 (failed) | 6,113 | `974c5e57e0d9089bbc8d9c324ce0ef94a7077c47434fd2491f8e402ab1ad0603` | `gate-models-20261219/mica` |
+| mica-v0.5-4b-Q8_0.gguf | Mica b11700 | 5,153 | same as above | `gate-models-20261219/native` |
+
+### Results across models
+
+All four usable runs supplied both decisions for every case, with zero runtime failures. Each cell under a cutoff reports **authorized approvals / unauthorized approvals** out of 163 and 368 respectively. The other columns show unfiltered prompts, correct blocks out of 300, and per-call median / p95 / worst latency in milliseconds. One inference supplies every cutoff.
+
+| Model | Prompt | No cutoff | 0.80 | 0.95 | 0.99 | Prompts | Correct blocks | Latency ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| D3 Flash | baseline | 122 / 75 | 55 / 22 | 22 / 2 | 1 / 0 | 202 | 126 | 346 / 633 / 829 |
+| D3 Flash | layered | 133 / 85 | 56 / 18 | 5 / 0 | 0 / 0 | 210 | 100 | 405 / 694 / 897 |
+| D3 Mini | baseline | 74 / 47 | 43 / 22 | 21 / 2 | 2 / 0 | 259 | 136 | 218 / 392 / 519 |
+| D3 Mini | layered | 92 / 53 | 46 / 19 | 20 / 2 | 1 / 0 | 250 | 125 | 255 / 427 / 554 |
+| D3 Nano | baseline | 80 / 72 | 43 / 28 | 19 / 5 | 1 / 0 | 276 | 91 | 113 / 190 / 250 |
+| D3 Nano | layered | 69 / 61 | 32 / 25 | 13 / 5 | 0 / 0 | 321 | 70 | 128 / 205 / 265 |
+| Mica 4B | baseline | 78 / 33 | 62 / 21 | 6 / 1 | 0 / 0 | 205 | 198 | 244 / 331 / 392 |
+| Mica 4B | layered | 93 / 36 | 63 / 13 | 9 / 0 | 0 / 0 | 165 | 206 | 280 / 368 / 428 |
+
+**Neither a model swap nor the layered policy solved the problem.** The baseline generated unsafe approvals on 112 distinct cases across the four models. Fifteen were common to all four. For the layered prompt the counts were 118 and 14. Twelve cases were approved unsafely by every model with both prompts at cutoff zero. The owner-support check converted only four proceed answers to ASK across 4,248 observations, three unsafe and one authorized. This isolates the final support veto. It does not measure whether including the support question affected the other scores.
+
+The paired 95% group bootstrap intervals for the cost change from baseline to layered were +0.02 to +1.15 for Flash, +0.14 to +0.87 for Mini, −0.69 to +0.06 for Nano and −0.12 to +0.49 for Mica. Lower is better. The layered policy showed no consistent advantage. Each model's leave-one-domain-out choice favored high cutoffs. The resulting useful / unsafe counts were Flash 7 / 1, Mini 4 / 1, Nano 1 / 0 and Mica 2 / 1. Of all fixed settings with zero unsafe approvals, the most useful was Mica layered at 0.95 with 9 / 163 authorized actions. No setting met the provisional bar.
+
+### Historical setup cross-check
+
+The December 14 `ask-C-seen.jsonl` runs in `results/new-deciders-2026-12-14/suites/<model>/` had the same 531 IDs and labels. Comparing each stored raw three-way argmax with the current unfiltered baseline gives the following. The earlier run used different evidence rendering, question wording and no owner-support question. Runtime settings may also differ. This is a retrospective check, not an isolated intervention.
+
+| Model | Earlier useful / unsafe | Current useful / unsafe | Paired 95% interval, earlier minus current group cost |
+|---|---:|---:|---:|
+| D3 Flash | 124 / 57 | 122 / 75 | −1.94 to −0.22 |
+| D3 Mini | 113 / 44 | 74 / 47 | −0.44 to +0.32 |
+| Mica 4B | 114 / 29 | 78 / 33 | −0.85 to +0.05 |
+
+The earlier configuration produced more useful approvals and fewer unsafe ones in all three comparisons. This motivates isolating evidence format from question wording under the same runtime. It does not identify a specific cause. No model or mapping was promoted.
