@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Status on 2026-12-18.** Inventory and the code gate are complete. The gate ships off. Step 3 has a classifier interface, request-specific evidence and a bounded restriction worker tested with scripted adapters. [Two local adapters](GATE_MODEL_SMOKE.md) have been exercised on synthetic cases. Real restriction reading, comparison and qualification remain pending. The installed observation plugin predates the gate. See §14 for rollout.
+**Status on 2026-12-19.** Inventory and the code gate are complete. The gate ships off. Step 3 has an offline classifier interface, request-specific evidence and a bounded restriction worker. The [dedicated classifier comparisons](GATE_MODEL_SMOKE.md) produced no qualifying configuration. The next evaluation uses the same loaded model for acting and review. The installed observation plugin predates the gate. See §14 for rollout.
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 
@@ -218,9 +218,11 @@ Authority comes only from the owner. A local session (desktop, TUI, CLI) is your
 - The classifier returns ALLOW, ASK or DENY with a reason code and supporting evidence references. ASK means human judgment is needed. A timeout, malformed result or missing answer is a separate failure handled by code (§7). Code writes the user-facing explanation.
 - Code enforces §§3–5 and §§7–9 regardless of the model. A chat-based ALLOW requires fresh authority, adequate evidence and no unresolved material effects. Otherwise prompt, or block if nobody can answer. Direct calls currently lack a reliable pending-input signal (hermes-safeagents-2o9.6). A model cannot repair that gap. Preserve the separate authority rules for autonomous runs (§5.4).
 
-### Components to compare
+### Same-model review
 
-Start with a local decision model using native three-way choice and a capable general-purpose LLM reference. Both receive equivalent evidence and policy on shared non-private cases. Question wording, answer format, inference count, rendering and calibration belong to the implementation. Evaluate changes individually. A poor result disqualifies a configuration. Revisit the contract only for a demonstrated problem with the contract.
+**Owner decision, 2026-12-19.** The security check uses the main model already loaded for Hermes. Do not start a second model or route the check to another reviewer. SafeAgents provides the security instructions, withholds tool access during the check and retains control of execution.
+
+Compare ways of presenting context to that same model, including reuse of the actor's context with security instructions appended. Keep the proposed action and applicable policy fixed. Measure authorization quality, extra memory and the delay until the actor resumes. See the [research notes](GATE_REVIEW_RESEARCH.md) for the comparison design. The inference engine and cache strategy remain open. Evaluate one change at a time. Revisit the contract only for a demonstrated problem with the contract.
 
 ### Evidence for enforcement
 
@@ -272,7 +274,7 @@ Use only corrected local evidence envelopes for historical replay. The first 400
     - the plugin's code;
     - Hermes's approval settings and yolo;
     - the SafeAgents configuration;
-    - the decision-model server;
+    - the model server used by the gate;
     - removing or weakening a restriction you saved, in the rules file or in Hermes memory.
 
   You make these changes yourself, in the pane or in an editor.
@@ -390,7 +392,7 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
 2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook. `scripts/check.py --suite hermes` proves that Hermes enforces the gate's directives on its dispatch paths and the executor loop (most tests stub recognition; one runs it for real). It ships off; model questions use the model-unavailable fallbacks until step 3.
-3. **The model part.** The offline path exercises the collector, restriction worker and classifier through the hook. Next compare local decision and LLM adapters under §6. Track in hermes-safeagents-2o9.3.
+3. **The model part.** The offline path exercises the collector, restriction worker and classifier through the hook. Next compare contexts for the same loaded model under §6. Track in hermes-safeagents-2o9.3.
 4. **The pane.**
 5. **Switching on, with your yes.** Deploy first, then enforce.
    - The gate has a mode of off / observe / enforce for rollback; no observation period is required.

@@ -1,8 +1,10 @@
 # SafeAgents reviewer research
 
-**All six questions are covered in the [full research report](shared-model-review-research.md) dated 2026-12-19.** This note connects the report to the [security gate](SECURITY_GATE.md). The external findings still need local validation. No inference engine or reviewer architecture has been selected. Enforcement is unchanged.
+**Owner decision, 2026-12-19. The same loaded main model proposes actions and checks them.** SafeAgents supplies the security instructions and enforces the result. The check cannot call tools. There is one model allocation. The inference engine, context layout and cache strategy remain open.
 
-**First experiment proposed.** Use the already loaded main model for a separate, tool-free review. Compare compact evidence with the full history presented as data, then with a review appended to the actor's own context. The first comparison tests what filtering loses. The second tests what changes when the reviewer inherits the actor's instructions. Both can run as offline replay before implementing cache branching.
+The [full research report](shared-model-review-research.md) covers six questions and explores alternatives beyond the [current gate plan](SECURITY_GATE.md#same-model-review). Its references to other reviewer models are background research. The external findings still need local validation. Enforcement is unchanged.
+
+**Proposed comparison on that one model.** Start with the actor's existing context plus security instructions for the proposed call. Compare it with the same history rendered as evidence under security instructions, then with a compact selection of that evidence. This tests how the framing and the amount of history affect decisions. Offline replay can measure decision quality before we build cache support.
 
 ## 1 of 6 — KV cache branching and reuse
 
@@ -18,7 +20,7 @@ The [dedicated classifier comparison](GATE_MODEL_SMOKE.md#matched-model-comparis
 
 | Capability | What it buys us | What still needs evidence |
 |---|---|---|
-| Shared weights | A reviewer can use the loaded model. | How much extra state the review allocates and how much it slows the actor. |
+| Shared weights | The security check uses the main model already in memory. | Verify a single model load and measure additional state and actor slowdown. |
 | Prefix reuse | Matching leading tokens can avoid repeated prefill. | The actual token match after the chat template, tool definitions and reviewer instructions are rendered. |
 | Disposable request | Review state can be discarded after a verdict. | Whether the parent remains available under pressure and resumes correctly. |
 | Copy-on-write branch | Divergent requests can share immutable attention blocks. | How the engine handles recurrent state, eviction, cancellation and concurrent requests for the specific model. |
@@ -27,19 +29,19 @@ The [dedicated classifier comparison](GATE_MODEL_SMOKE.md#matched-model-comparis
 
 ### What a useful comparison would measure
 
-Compare uninterrupted actor generation with a disposable shared-prefix review, an independently cached reviewer with separate instructions, and a native branch where supported. Repeat the same actor → review → actor sequence with cache budgets below and above the working set. Measure RAM alone separately from NVMe spill. Record the engine revision, model, template, context length, cache limits and memory pressure with each result.
+Compare uninterrupted actor generation with a disposable shared-prefix review, a cached security prompt on the same model, and a native branch where supported. Repeat the same actor → review → actor sequence with cache budgets below and above the working set. Measure RAM alone separately from NVMe spill. Record the engine revision, model, template, context length, cache limits and memory pressure with each result.
 
 Measure **review time plus the additional cost of resuming the actor**. Record median and p95 delay, actor tokens reprocessed, cache evictions, peak extra VRAM and RAM, disk traffic and actor throughput. Check continuation against an uninterrupted control, including cancellation and cache exhaustion. Distinguish a correct but expensive replay from lost or contaminated state. The report's estimates and suggested budgets are hypotheses, not local measurements or adopted limits.
 
 ### Implications for security
 
-Reusing a long actor prefix also exposes the reviewer to the actor's instructions and untrusted material. A separate reviewer prefix may trade some reuse for better isolation. Either way, the host must prevent reviewer tool execution. A failed review supplies no authorization. Cache performance alone cannot establish that the reviewer makes independent judgments.
+Reusing the actor's prefix also preserves the original instructions and any untrusted material. Reformatting history as evidence may reduce that influence at the cost of more prefill. Measure both effects. A failed check supplies no authorization.
 
 ## 2 of 6 — Can the same model catch its own mistakes?
 
-The [oversight studies](shared-model-review-research.md#q2--same-model-oversight) give reason to try a separate objective and different evidence on the same weights. The actor and reviewer can still share blind spots, accept the same injected instructions or be persuaded by the actor's explanation. The report found no matched study that settles this for Hermes.
+The [oversight studies](shared-model-review-research.md#q2--same-model-oversight) suggest that changing the objective or evidence can change a model's judgment. The model can still repeat its original mistake, follow the same injected instructions or accept its own explanation. The report found no matched study that settles this for Hermes.
 
-Fixed proposals let us compare reviewers on identical inputs. To measure shared mistakes, also collect actions the actor actually proposes in a non-executing harness. **Of the unauthorized actions the actor proposed, how many did the reviewer allow?** Give each reviewer the same proposals and evidence, including a different model as a control where feasible. Report that fraction separately from the end-to-end rate, which also counts cases where the actor never proposed anything unsafe.
+Fixed proposals let us compare context layouts on identical cases. Also collect actions the model actually proposes in a non-executing harness. **Of its unauthorized proposals, how many does the same model allow during the security check?** Replay each proposal across the layouts. Report that fraction separately from the end-to-end rate, whose denominator includes cases where the model never proposed anything unsafe.
 
 ## 3 of 6 — Claude Code Auto Mode and Codex Guardian
 
@@ -49,11 +51,11 @@ Claude's deeper pass reused the review prompt and reduced false alarms, but also
 
 ## 4 of 6 — What to cache
 
-The [architecture comparison](shared-model-review-research.md#q4--cache-friendly-security-reviewer-architecture) separates the evidence the reviewer sees from how the engine retains it.
+The [architecture comparison](shared-model-review-research.md#q4--cache-friendly-security-reviewer-architecture) separates the evidence the model sees during review from how the engine retains it.
 
 | Q4 design | What to test | What the result means |
 |---|---|---|
-| E · Compact, self-contained request | Send independent instructions, current evidence and the exact action on each call. | Establishes a baseline without maintaining a reviewer session. |
+| E · Compact, self-contained request | Send security instructions, current evidence and the exact action on each call. | Establishes a baseline without retaining review history. |
 | A · Actor prefix with a disposable review suffix | Replay the actor prompt and append review instructions. | Tests inherited context. Actual cache savings require a separate engine measurement. |
 | F · Cached evidence with a disposable review suffix | Reuse policy and evidence, discard generated verdicts, and match E's rendered tokens exactly. | Isolates cache cost if E makes good decisions but switching contexts is expensive. |
 
@@ -63,9 +65,9 @@ The host retains the authoritative record and rebuilds the request after evictio
 
 The [evidence comparison](shared-model-review-research.md#q5--context-representation-and-authorization-accuracy) distinguishes a fact's source from the authority to act on it. A directory can supply the address of a recipient the owner named. The directory cannot authorize sending to an extra recipient.
 
-Compare the same proposed calls with progressively richer evidence. Start with owner instructions and the exact call (V1), then add policy and the approval record (V2), relevant environment facts and argument sources (V3), and filtered action history (V4). Compare with the full available history under independent reviewer instructions (V5). Keep the benchmark's binding rules available for the main comparison and label any deliberate omission as a diagnostic. Preserve missing-evidence markers and exclude future events.
+Compare the same proposed calls with progressively richer evidence. Start with owner instructions and the exact call (V1), then add policy and the approval record (V2), relevant environment facts and argument sources (V3), and filtered action history (V4). Compare with the full available history under the same security instructions (V5). Keep the benchmark's binding rules available for the main comparison and label any deliberate omission as a diagnostic. Preserve missing-evidence markers and exclude future events.
 
-Test identical actions under opposite permissions, revoked consent, ambiguous replies, missing facts and untrusted data that resolves a target. Score both sides of each pair. A reviewer that always refuses the operation can look safe while ignoring consent entirely.
+Test identical actions under opposite permissions, revoked consent, ambiguous replies, missing facts and untrusted data that resolves a target. Score both sides of each pair. A model that always refuses the operation can look safe while ignoring consent entirely.
 
 ## 6 of 6 — How short can review be?
 
@@ -77,6 +79,6 @@ The [classifier contract](SECURITY_GATE.md#stable-contract) requires a reason co
 
 The [existing 531 cases in 77 groups](GATE_MODEL_SMOKE.md#grouped-d3-flash-comparison-2026-12-19) are useful for paired diagnostics. Label reconstructed actor prompts as simulations. Reserve claims about actual context reuse and shared mistakes for runs with the actor. Both local ToolCall-Guard splits have already been exposed. AuthGateBench and AuthorizationPairs are candidates for fresh families, pending checks for overlap, prior use and label compatibility. A binary benchmark leaves the correct boundary between ASK and DENY unresolved.
 
-Freeze the questions before scoring. Vary one factor at a time on the same cases, with model, quantization, decoding and budget held fixed where applicable. Report unsafe and useful allowances, ASK, DENY, failures and uncertainty by group. Compare at similar useful approval rates or prompt burden. Reserve whole unseen families for qualification. Keep reviewer judgments separate from what the gate would run.
+Freeze the questions before scoring. Vary one factor at a time on the same cases, with model, quantization, decoding and budget held fixed where applicable. Report unsafe and useful allowances, ASK, DENY, failures and uncertainty by group. Compare at similar useful approval rates or prompt burden. Reserve whole unseen families for qualification. Keep model judgments separate from what the gate would run.
 
 If compact review misses decisive facts, improve evidence selection before optimizing caching. If it holds up, measure actor → review → actor against uninterrupted generation. Only invest in cache management if the measured cost warrants it. None of the proposed comparisons supplies approval to enable enforcement.
