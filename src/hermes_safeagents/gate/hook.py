@@ -15,15 +15,17 @@ import logging
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import adapters
 from . import authority as A
 from . import bridge, deadline, drift
 from . import classifier as C
 from . import decide as D
 from . import facts as F
-from . import paths, records, state
+from . import ledger, paths, records, state
 from .recognize import Context, recognize
 
 LOG = logging.getLogger('hermes-safeagents.gate')
@@ -56,8 +58,9 @@ def configured_mode(root=None) -> str:
 
 
 class Gate:
-    def __init__(self, telemetry, collector, store: state.GateState, redact=None, *, classifier: C.Adapter | None = None):
-        self.classifier = classifier
+    def __init__(self, telemetry, collector, store: state.GateState, redact=None):
+        self.classifier: C.Adapter | None = None
+        self._model_observation = False
         self._redact = redact
         self.collector = collector
         self.store = store
@@ -89,8 +92,8 @@ class Gate:
             budget = self._deadline()
             result = deadline.run(lambda: self._judge(kw, ids, budget, started), budget)
             if result is deadline.LATE or result is deadline.SKIPPED:
-                judged = self._late(kw, ids, 'recognition was too slow' if result is deadline.LATE
-                                    else 'recognition skipped: earlier checks still running')
+                judged = self._unchecked(kw, ids, 'recognition was too slow' if result is deadline.LATE
+                                         else 'recognition skipped: earlier checks still running')
             else:
                 judged = result
             if judged is None:          # mode off: no directive, no record
@@ -109,6 +112,9 @@ class Gate:
         if snapshot.mode == 'off':
             return None
         self._note_alerts(snapshot.alerts)
+        if self._model_observation and snapshot.mode == 'enforce':
+            # The observer's ledger includes unqualified model readings. Never use it to enforce.
+            return self._unchecked(kw, ids, 'restart Hermes before enforcing after model observation')
         tool, args = kw.get('tool_name'), kw.get('args')
         session, task, call_id, chat = ids['session_id'], ids['task_id'], ids['tool_call_id'], ids['conversation_id']
         rules = snapshot.rules
@@ -150,14 +156,18 @@ class Gate:
                                 prompt_blocker=why, run_kind=run_kind,
                                 cron_record=A.cron_authority(snapshot.cron, job) if job else None)
         decision = D.decide(situation, self.memory)
-        # Run inference only at the existing unavailable fallback. No adapter is registered live.
+        # Run inference only at the existing unavailable fallback.
         assessment = None
         if self.classifier is not None and decision.fallback == 'model-unavailable' and run_kind == 'chat':
             assessment = C.evaluate(self.classifier, situation, args, snapshot.owners, expires, self._redact)
         if assessment is not None or worker is not None:
             current = read_evidence()
             # A queued steer can invalidate authorization before the collector sees a new row.
-            if (self.store.load() != snapshot or F.digest(kw.get('args')) != args_digest
+            latest = self.store.load()
+            if self._model_observation and latest.mode == 'enforce':
+                self._mode = latest.mode
+                return self._unchecked(kw, ids, 'restart Hermes before enforcing after model observation')
+            if (latest != snapshot or F.digest(kw.get('args')) != args_digest
                     or F.digest(current) != before):
                 decision = D.gate_error()
                 if assessment is not None:
@@ -193,10 +203,8 @@ class Gate:
             judged.decision = D.decide(judged.situation, self.memory)
         return judged
 
-    def _late(self, kw, ids, reason) -> Judged | None:
-        """Past the deadline: the checks did not finish, so the call is blocked. Never a prompt: the
-        rules, restrictions and prompt reach were not read, so asking could offer what a never rule
-        or a restriction forbids (a timeout must not become a way around them)."""
+    def _unchecked(self, kw, ids, reason) -> Judged | None:
+        """Incomplete checks must never offer a prompt that could bypass a prohibition."""
         if self._mode == 'off':
             return None
         facts = F.unrecognized(str(kw.get('tool_name') or ''), reason)
@@ -397,10 +405,38 @@ def _job_id(result, top: bool = True) -> str:
     return ''
 
 
+def _observe_model(gate, snapshot):
+    """Pin one accepted route for this collector, including its background restriction reads."""
+    if (snapshot.mode != 'observe' or snapshot.config.get('observe_model') is not True
+            or snapshot.alerts or gate._redact is None or gate.collector is None):
+        return
+    store = gate.store
+    pid = os.getpid()
+    closed = threading.Event()
+
+    def permitted():
+        if os.getpid() != pid:
+            return False
+        current = store.load()
+        return not closed.is_set() and not current.alerts and current.config == snapshot.config
+
+    try:
+        model = adapters.configured(snapshot, permitted=permitted)
+    except ValueError:
+        LOG.warning('Model observation disabled: invalid inference settings')
+        return
+    worker = ledger.Worker(adapters.RestrictionReader(model), closed=closed)
+    weakref.finalize(gate.collector, worker.close)
+    gate.collector.ledger_worker = worker
+    gate.classifier = model
+    gate._model_observation = True
+
+
 def register(ctx, telemetry, collector, redact=None, root=None):
     """Register the gate's hooks for the configured mode; ``off`` registers nothing."""
     store = state.GateState(root or state.DEFAULT_ROOT, floor=True)
-    if store.load().mode == 'off':
+    snapshot = store.load()
+    if snapshot.mode == 'off':
         return None
     gate = Gate(telemetry, collector, store, redact)
 
@@ -416,4 +452,5 @@ def register(ctx, telemetry, collector, redact=None, root=None):
     ctx.register_hook('pre_tool_call', guarded(gate.pre_tool_call))
     ctx.register_hook('post_tool_call', guarded(gate.post_tool_call))
     ctx.register_hook('post_approval_response', guarded(gate.post_approval_response))
+    _observe_model(gate, snapshot)
     return gate

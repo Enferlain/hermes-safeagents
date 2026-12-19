@@ -39,6 +39,21 @@ The plugin SHALL accept an optional owner-approved inference configuration selec
 - **WHEN** the configured identity check fails
 - **THEN** no evidence is sent and no alternate model or endpoint is tried
 
+### Requirement: Model observation requires separate consent
+Only observe mode with an accepted `observe_model: true`, a valid inference route and no store alerts at registration SHALL attach a classifier and restriction worker. Both SHALL check that consent and route still hold before connecting and after identity verification. Model observation SHALL issue no directives and create no grants. Enforcement SHALL never use the observer's restriction readings.
+
+#### Scenario: An existing probe route
+- **WHEN** an owner has configured inference without opting into model observation
+- **THEN** the hooks send no evidence through that route
+
+#### Scenario: Consent or route changes
+- **WHEN** the gate sees a store alert, withdrawn consent or a changed configuration during the identity probe
+- **THEN** it cancels the evidence POST without rerouting
+
+#### Scenario: Enforcing after model observation
+- **WHEN** an active model observer detects enforce mode
+- **THEN** it blocks calls until a fresh registration can start without the model or its ledger
+
 ### Requirement: Bounded inference and records
 Live inference SHALL use a separately managed loopback endpoint within the remaining hook deadline, skip below 100 ms and enforce a hard socket timeout. The gate SHALL discard late, malformed, mismatched and invalidly referenced results. Owner-only records SHALL distinguish judgment, failure, eligibility and outcome, with bounded reason codes, evidence pointers, model, runtime, policy, renderer and mapping identity and latency. They SHALL exclude raw inputs, replies and secrets.
 

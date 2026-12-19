@@ -10,10 +10,13 @@ import asyncio
 import json
 import os
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+from gate.test_adapters import Fixtures, chat
 
 try:
     import hermes_cli  # noqa: F401
@@ -338,6 +341,65 @@ class DispatchTests(unittest.TestCase):
         decision = [row for row in self.rows if row['type'] == 'decision'][-1]
         self.assertEqual((decision['conversation_id'], decision['task_id']), ('chat-1', 'task-1'))
         self.assertEqual(self.ran, [])
+
+
+@unittest.skipUnless(HERMES and CHECK_HOME, REASON)
+class ModelObservationTests(Fixtures, unittest.TestCase):
+    def test_registered_denial_does_not_intercept_dispatch(self):
+        from gate._load import gate, package
+        from hermes_cli.plugins import get_plugin_manager
+        from tools.calls import handle_function_call
+        from tools.registry import registry
+
+        plugin, state = package(), gate('state')
+        manager = get_plugin_manager()
+        root = Path(os.environ['HERMES_HOME']) / 'observe-gate'
+        store = state.GateState(root)
+        store.init()
+        route = dict(interface='chat', port=self.server.server_port, model='fixture')
+        store.write('config', dict(mode='observe', observe_model=True, inference=route))
+        self.server.props = {'data': [{'id': 'fixture'}]}
+        self.server.reply = chat()
+        self.server.reply['choices'][0]['message']['content'] = '{"choice":"none"}'
+
+        def register(name, fn):
+            callbacks = manager._hooks.setdefault(name, [])
+            callbacks.append(fn)
+            self.addCleanup(callbacks.remove, fn)
+
+        sink = mock.Mock()
+        with (mock.patch.object(state, 'DEFAULT_ROOT', root),
+              mock.patch.dict(os.environ, HERMES_SAFEAGENTS_EVIDENCE='0'),
+              mock.patch.object(plugin, 'Telemetry', return_value=sink),
+              mock.patch.object(plugin.gate_hook, 'register', wraps=plugin.gate_hook.register) as attach):
+            plugin.register(SimpleNamespace(register_hook=register))
+        worker = attach.call_args.args[2].ledger_worker
+        self.addCleanup(worker.close)
+        ids = dict(session_id='s1', task_id='s1', api_request_id='req1', conversation_id='s1')
+        row = dict(role='user', content='Send me a synthetic note', _row_id=1, timestamp=time.time())
+        for callback in manager._hooks['pre_api_request']:
+            callback(**ids, platform='desktop', conversation_history=[row], request_messages=[row])
+        end = time.monotonic() + 4
+        while worker._queue.unfinished_tasks and time.monotonic() < end:
+            time.sleep(.002)
+        self.assertEqual(worker.reader.counts(), {'none': 1})
+
+        self.server.reply = chat('block', 'missing', [])
+        probe = 'hsa_observe_probe'
+        ran = []
+
+        def handler(args, **kw):
+            ran.append(args)
+            return '{"ok":true}'
+
+        schema = {'name': probe, 'description': 'Observation probe', 'parameters': {'type': 'object', 'properties': {}}}
+        registry.register(name=probe, toolset=probe, schema=schema, handler=handler)
+        handle_function_call(probe, {}, **ids, tool_call_id='test')
+        self.assertEqual(ran, [{}])
+        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'] * 2)
+        [decision] = [c.args[0] for c in sink.append_gate.call_args_list if c.args[0]['type'] == 'decision']
+        self.assertEqual((decision['mode'], decision['outcome'], decision['directive']), ('observe', 'block', ''))
+        self.assertEqual(decision['classifier']['verdict'], 'deny')
 
 
 if __name__ == '__main__':

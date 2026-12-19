@@ -305,7 +305,9 @@ class GateState:
             entry = digests.get(kind) if isinstance(digests.get(kind), dict) else None
             accepted = self._accepted_value(key, kind, entry)
             if raw is None:
-                if entry is not None:
+                # The in-memory floor can preserve restrictions after both files disappear,
+                # but it cannot silently preserve permission to send conversation data.
+                if entry is not None or kind in self._memory_accepted:
                     alerts.append(f'{name} removed')
                 values[kind] = accepted
                 continue
@@ -349,8 +351,12 @@ class GateState:
             raise ValueError(f'invalid {kind}')
         # Validate routing at acceptance. A bad route in an unaccepted edit
         # must not suppress a stricter mode or owner removal in the same file.
-        if kind == 'config' and 'inference' in value:
-            inference.parse(value['inference'])
+        if kind == 'config':
+            observe_model = value.get('observe_model', False)
+            if type(observe_model) is not bool:
+                raise ValueError('observe_model must be a boolean')
+            if observe_model or 'inference' in value:
+                inference.parse(value.get('inference'))
         data = _encode(kind, value)
         key = self._key(create=True)
         sha = _sha(data)

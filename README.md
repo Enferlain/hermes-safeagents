@@ -26,8 +26,9 @@ Evaluation and benchmark work lives separately in
   on needs the owner. The [step 3 classifier interface](src/hermes_safeagents/gate/classifier.py)
   uses request-specific owner evidence and an optional [restriction worker](src/hermes_safeagents/gate/ledger.py).
   The [local decision and LLM adapters](docs/GATE_MODEL_SMOKE.md) have passed synthetic smoke checks.
-  Integration tests use scripted restriction readers. Live registration supplies neither worker nor classifier.
-  When rules and allowances leave a call undecided, the gate still prompts or blocks.
+  [Model observation](docs/GATE_MODEL_SMOKE.md#model-observation-in-hermes) requires separate owner consent.
+  Both interfaces have registered-hook tests with synthetic loopback services. Enforcement still uses
+  the code-only fallback when rules and allowances leave a call undecided.
   See the [implementation plan](openspec/changes/gate-model/tasks.md).
 
 ## Layout

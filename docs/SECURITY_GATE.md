@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Status on 2026-12-19.** Inventory and the code gate are complete. The gate ships off. Step 3 has an offline classifier interface, request-specific evidence and a bounded restriction worker. The [dedicated classifier comparisons](GATE_MODEL_SMOKE.md) produced no qualifying configuration. The next evaluation uses the same loaded model for acting and review. The installed observation plugin predates the gate. See §14 for rollout.
+**Status on 2026-12-19.** Inventory and the code gate are complete. The gate ships off. Step 3 supports offline probes and separately enabled model observation with request-specific evidence and a bounded restriction worker. The [dedicated classifier comparisons](GATE_MODEL_SMOKE.md) produced no qualifying configuration. The next evaluation uses the same loaded model for acting and review. The installed observation plugin predates the gate. See §14 for rollout.
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 
@@ -192,7 +192,7 @@ Restrictions may come from less trusted places than permissions, because a wrong
 - the pane can turn a chat restriction into a rule;
 - older chats are not scanned.
 
-**Implementation status (step 3).** With a worker attached, the collector passes genuine rows from the observed history window to an in-memory queue without filtering by keywords. The latest session, task and API request must match. Observed compaction links freeze the inherited row set. The classifier receives immediate assistant proposals separately from owner text. The worker keeps at most 200 entries per chat, with a 256-item queue. Missing history, conflicting row identities, overflow and unreadable content can keep a chat pending. Message and proposal text are each limited to 4,096 characters. The worker adds no message text to telemetry. It does not reconstruct unobserved history from the database. Live registration still uses the step 2 keyword fallback until the model integration is ready.
+**Implementation status (step 3).** With a worker attached, the collector passes genuine rows from the observed history window to an in-memory queue without filtering by keywords. The latest session, task and API request must match. Observed compaction links freeze the inherited row set. The classifier receives immediate assistant proposals separately from owner text. The worker keeps at most 200 entries per chat, with a 256-item queue. Missing history, conflicting row identities, overflow and unreadable content can keep a chat pending. Message and proposal text are each limited to 4,096 characters. The worker adds no message text to telemetry. It does not reconstruct unobserved history from the database. Only [opted-in observation](GATE_MODEL_SMOKE.md#model-observation-in-hermes) attaches the model worker at registration. Enforcement retains the step 2 keyword fallback.
 
 ### 5.4 Hermes's autonomous runs
 
@@ -228,7 +228,7 @@ Authority comes only from the owner. A local session (desktop, TUI, CLI) is your
 | Adapter | Translate the request and response for the interface in use, such as structured chat or native choice scores. Return the same verdict, reason and evidence references or report failure. |
 | Inference service | Recognize the security request, route it to the loaded model and manage model lifecycle, scheduling, context reuse and cache recovery. |
 
-The [plugin inference settings](GATE_MODEL_SMOKE.md#hermes-plugin-inference-settings) select the offline review route. Use the existing classifier call as the logical boundary. A dedicated route or configured alias can identify security requests without parsing prompt text. If the service needs explicit settings, put the endpoint, interface and supported request options in trusted configuration. Keep server-specific checks in the matching adapter. An unsupported interface or mismatched response follows §7. Never silently reroute private evidence.
+The [plugin inference settings](GATE_MODEL_SMOKE.md#hermes-plugin-inference-settings) select the route for probes and separately authorized observation. Keep engine-specific optimizations in the service configuration. If an adapter needs a request option, make it an explicit route setting. The Strata experiment establishes no plugin default. Use the existing classifier call as the logical boundary. A dedicated route or configured alias can identify security requests without parsing prompt text. If the service needs explicit settings, put the endpoint, interface and supported request options in trusted configuration. Keep server-specific checks in the matching adapter. An unsupported interface or mismatched response follows §7. Never silently reroute private evidence.
 
 Identifying a security request alone cannot tell the service which conversation state to reuse. If a check depends on that state, the host must identify the exact session and history revision. The service can replay the same authorized input after a cache miss. If it cannot recover required evidence, report failure. Cached history never grants permission.
 
@@ -402,7 +402,7 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
 2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook. `scripts/check.py --suite hermes` proves that Hermes enforces the gate's directives on its dispatch paths and the executor loop (most tests stub recognition; one runs it for real). It ships off; model questions use the model-unavailable fallbacks until step 3.
-3. **The model part.** The offline path exercises the collector, restriction worker and classifier through the hook. Next compare contexts for the same loaded model under §6. Track in hermes-safeagents-2o9.3.
+3. **The model part.** Registered observe hooks exercise the collector, restriction worker and classifier under explicit opt-in (hermes-safeagents-2o9.8). Next compare contexts for the same loaded model under §6. Track in hermes-safeagents-2o9.3.
 4. **The pane.**
 5. **Switching on, with your yes.** Deploy first, then enforce.
    - The gate has a mode of off / observe / enforce for rollback; no observation period is required.

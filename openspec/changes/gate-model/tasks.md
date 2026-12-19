@@ -18,6 +18,7 @@
 - [x] 3.2 Implement the loopback client and local decision adapter, starting with native three-way choice. Verify timeout, missing or malformed response, wrong identity, insufficient budget and server failure with fakes.
 - [x] 3.3 Add the general-purpose LLM reference adapter for offline comparison. Run common contract tests against both implementations and prove private data cannot reach a hosted endpoint.
 - [x] 3.4 Read the plugin's owner-approved inference route in the offline probe. Verify structured chat and native choices, invalid settings, identity checks and no rerouting. Keep live registration unchanged.
+- [x] 3.5 Connect the configured adapter and restriction worker to registered observe hooks only with separate owner consent. Test both interfaces, redaction, failures, withdrawal during preflight, stale authority and isolation from enforcement with synthetic loopback fixtures.
 
 ## 4. Compare and qualify
 

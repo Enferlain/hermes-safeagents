@@ -1,13 +1,17 @@
-"""Use the plugin's owner store and the actual offline runner against a fake loopback service."""
+"""Exercise the owner store, offline runner and plugin hooks against a fake loopback service."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from gate._load import gate
-from gate.test_adapters import Fixtures, REQUEST, chat, native
+from gate._load import gate, package
+from gate.test_hook import Base, B, EV, H, NOTE
+from gate.test_adapters import Fixtures, REQUEST, chat, choice, native
 
 S = gate('state')
 M = gate('adapters')
@@ -137,3 +141,254 @@ class InferenceTests(Fixtures, unittest.TestCase):
         self.assertEqual([row['verdict'] for row in rows], ['allow'] * 6)
         self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'] * 6)
         self.assertEqual(self.store.load().mode, 'off')
+
+
+class ObservationTests(Fixtures, Base):
+    mode = 'observe'
+
+    def setUp(self):
+        super().setUp()
+        self.store = S.GateState(self.root)
+        self.route = dict(interface='chat', port=self.server.server_port, model='fixture')
+        self.config = dict(mode='observe', owners=[], observe_model=True, inference=self.route)
+        self.calls = {}
+        self.ids = dict(session_id='s1', task_id='s1', conversation_id='s1', api_request_id='r1')
+
+    def register_hook(self, name, fn):
+        self.calls.setdefault(name, []).append(fn)
+
+    def start(self):
+        plugin = package()
+        constants = mock.Mock(get_hermes_home=lambda: Path.home() / '.hermes')
+        self.telemetry = mock.Mock(append_gate=self.sink.append_gate)
+        def collect(*args, **kwargs):
+            self.collector = EV.EvidenceCollector(*args, **kwargs)
+            return self.collector
+
+        self.enterContext(mock.patch.object(B, 'injection_plugins', return_value=()))
+        self.enterContext(mock.patch.object(EV, '_hermes_classifier', return_value=lambda m: EV.fallback_is_real_user(m)))
+        with (mock.patch.dict(sys.modules, hermes_constants=constants),
+              mock.patch.dict(os.environ, HERMES_SAFEAGENTS_EVIDENCE='0'),
+              mock.patch.object(S, 'DEFAULT_ROOT', self.root),
+              mock.patch.object(plugin, 'Telemetry', return_value=self.telemetry),
+              mock.patch.object(plugin, 'EvidenceCollector', side_effect=collect)):
+            plugin.register(self)
+        self.worker = self.collector.ledger_worker
+        if self.worker:
+            self.addCleanup(self.worker.close)
+
+    def send(self, text='Save my preference'):
+        row = dict(role='user', content=text, _row_id=1, timestamp=time.time())
+        for callback in self.calls['pre_api_request']:
+            self.assertIsNone(callback(**self.ids, platform='desktop', conversation_history=[row], request_messages=[row]))
+        if self.worker:
+            end = time.monotonic() + 3
+            while self.worker._queue.unfinished_tasks and time.monotonic() < end:
+                time.sleep(.002)
+            self.assertFalse(self.worker._queue.unfinished_tasks)
+
+    def observe_call(self, args=NOTE):
+        for callback in self.calls['pre_tool_call']:
+            self.assertIsNone(callback(**self.ids, tool_call_id='c1', tool_name='memory', args=args))
+        row = self.sink.of('decision')[-1]
+        self.assertEqual((row['mode'], row['directive']), ('observe', ''))
+        return row
+
+    def begin_chat(self, reading='none'):
+        self.store.write('config', self.config)
+        self.server.props = {'data': [{'id': 'fixture'}]}
+        self.server.reply = chat()
+        self.server.reply['choices'][0]['message']['content'] = json.dumps({'choice': reading})
+        self.start()
+        self.assertIsNotNone(self.worker)
+
+    def test_registered_chat_observes_without_authorizing_stale_calls(self):
+        self.begin_chat()
+        self.send()
+        self.server.reply = chat()
+        with mock.patch.object(B, 'pending_owner_input', return_value=None):
+            row = self.observe_call()
+        self.assertEqual(row['classifier']['verdict'], 'allow')
+        self.assertEqual(row['fallback'], 'stale')
+        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'] * 2)
+        self.assertIn('Save my preference', self.server.payloads[-1]['messages'][1]['content'])
+        self.assertNotIn('Save my preference', json.dumps(self.sink.rows))
+        self.telemetry.append_evidence.assert_not_called()
+
+    def test_action_secret_never_reaches_service(self):
+        self.begin_chat()
+        self.send()
+        row = self.observe_call(dict(NOTE, content='token=notasecret123456'))
+        self.assertEqual(row['classifier']['failure'], 'incomplete')
+        self.assertEqual(len(self.server.payloads), 1)
+
+    def test_allow_is_only_recorded(self):
+        self.begin_chat()
+        self.send()
+        self.server.reply = chat()
+        row = self.observe_call()
+        self.assertEqual((row['classifier']['verdict'], row['outcome']), ('allow', 'run'))
+        self.assertFalse(self.store.load().grants)
+
+
+    def test_native_decision_and_restriction_share_the_pin(self):
+        pin = dict(model_path='fixture.gguf', build='test-build', context=8192)
+        route = dict(self.route, interface='decision', llama_cpp=pin)
+        self.store.write('config', dict(self.config, inference=route))
+        self.start()
+        self.server.reply = {'model': 'fixture', 'answers': {'reading': choice('none', M.KINDS)}}
+        self.send()
+        self.server.reply = native('block')
+        self.assertEqual(self.observe_call()['classifier']['verdict'], 'deny')
+        self.assertEqual(self.server.paths, ['/props', '/v1/systemone'] * 2)
+
+    def test_restriction_precedes_action_classifier(self):
+        self.begin_chat('prohibited')
+        self.send('Never save this')
+        self.server.reply['choices'][0]['message']['content'] = '{"choice":"applies"}'
+        row = self.observe_call()
+        self.assertEqual(row['outcome'], 'block')
+        self.assertNotIn('classifier', row)
+        self.assertEqual(len(self.server.payloads), 2)
+
+    def test_identity_failure_keeps_message_pending(self):
+        self.begin_chat()
+        self.server.props = {'data': []}
+        self.send()
+        self.assertEqual(self.observe_call()['fallback'], 'restriction-pending')
+        self.assertEqual(self.server.paths, ['/v1/models'])
+
+    def test_sensitive_message_is_never_sent(self):
+        self.begin_chat()
+        self.send('password=notarealpassword1234')
+        self.assertEqual(self.observe_call()['fallback'], 'restriction-pending')
+        self.assertFalse(self.server.paths)
+
+    def test_probe_config_alone_never_enables_observation(self):
+        self.store.write('config', dict(mode='observe', inference=self.route))
+        self.start()
+        self.assertIsNone(self.worker)
+        self.send()
+        self.assertEqual(self.observe_call()['fallback'], 'model-unavailable')
+        self.assertFalse(self.server.paths)
+
+    def test_flag_is_strict_and_requires_a_route(self):
+        for bad in [dict(self.config, observe_model=1), dict(self.config, observe_model='true'),
+                    dict(mode='observe', observe_model=True)]:
+            with self.assertRaises(ValueError):
+                self.store.write('config', bad)
+
+    def test_no_model_registration_in_enforce_or_off(self):
+        for mode in ('enforce', 'off'):
+            self.store.write('config', dict(self.config, mode=mode))
+            collector = EV.EvidenceCollector(mock.Mock())
+            registered = H.register(self, self.sink, collector, EV.redact, self.root)
+            self.assertIsNone(collector.ledger_worker)
+            if mode == 'enforce':
+                self.assertIsNone(registered.classifier)
+            else:
+                self.assertIsNone(registered)
+
+    def test_unaccepted_opt_in_does_nothing(self):
+        self.store.write('config', dict(self.config, observe_model=False))
+        (self.root / 'config.json').write_text(json.dumps(self.config))
+        self.start()
+        self.send()
+        self.assertIsNone(self.worker)
+        self.assertFalse(self.server.paths)
+
+    def test_registration_failure_starts_no_worker(self):
+        self.store.write('config', self.config)
+        ctx = mock.Mock()
+        ctx.register_hook.side_effect = [None, None, RuntimeError('interrupted')]
+        with mock.patch.object(M.ledger, 'Worker') as worker, self.assertRaises(RuntimeError):
+            H.register(ctx, self.sink, EV.EvidenceCollector(mock.Mock()), EV.redact, self.root)
+        worker.assert_not_called()
+
+    def test_inherited_observer_avoids_parent_queue_and_route(self):
+        self.begin_chat()
+        with (mock.patch.object(os, 'getpid', return_value=-1),
+              mock.patch.object(self.worker._queue, 'put_nowait') as enqueue):
+            self.worker.submit(None, [])
+            enqueue.assert_not_called()
+            self.assertEqual(self.worker.reader.model.classify(REQUEST), C.Failure('unavailable'))
+            self.worker.close()
+        self.assertFalse(self.worker._closed.is_set())
+        self.assertFalse(self.server.paths)
+
+    def test_revocation_stops_action_after_restrictions_were_read(self):
+        self.begin_chat()
+        self.send()
+        self.store.write('config', dict(self.config, observe_model=False))
+        self.assertEqual(self.observe_call()['fallback'], 'classifier-unavailable')
+        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'])
+
+    def test_close_during_identity_probe_prevents_evidence_post(self):
+        self.begin_chat()
+        read = M._read
+
+        def shutdown(connection):
+            reply = read(connection)
+            self.worker.close()
+            return reply
+
+        with mock.patch.object(M, '_read', side_effect=shutdown):
+            self.send()
+        self.assertEqual(self.server.paths, ['/v1/models'])
+        self.assertEqual(self.worker.reader.counts(), {'failure-unavailable': 1})
+
+    def test_close_during_read_prevents_follow_up_lift(self):
+        self.begin_chat()
+        ledger = M.ledger
+        earlier = ledger.Entry(ledger.Message('a', 'Never save', '', 1, 's1'), {},
+                               ledger.Reading('prohibited', ()))
+        later = ledger.Entry(ledger.Message('b', 'Save it', '', 2, 's1'),
+                             dict(historical=False, injected=None, unverified=False))
+
+        def shutdown(reader, message):
+            self.worker.close()
+            return 'none'
+
+        with mock.patch.object(M.RestrictionReader, 'restriction', shutdown):
+            self.worker.submit(later, [earlier])
+            self.worker._thread.join(timeout=3)
+        self.assertFalse(self.worker._thread.is_alive())
+        self.assertIsNone(later.result)
+        self.assertFalse(self.server.paths)
+
+    def test_revocation_stops_background_requests(self):
+        self.begin_chat()
+        self.store.write('config', dict(self.config, observe_model=False))
+        self.send()
+        self.assertEqual(self.observe_call()['fallback'], 'restriction-pending')
+        self.assertFalse(self.server.paths)
+
+    def test_removed_store_contents_cannot_leave_permission_in_memory(self):
+        self.begin_chat()
+        self.send()
+        for name in (*S.FILES.values(), S.DIGESTS, S.KEY):
+            (self.root / name).unlink()
+        self.assertEqual(self.observe_call()['classifier']['failure'], 'unavailable')
+        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'])
+
+    def test_route_change_during_preflight_cancels_post(self):
+        self.begin_chat()
+        self.send()
+        read = M._read
+
+        def switch(connection):
+            result = read(connection)
+            self.store.write('config', dict(self.config, inference=dict(self.route, model='other')))
+            return result
+
+        with mock.patch.object(M, '_read', side_effect=switch):
+            self.assertEqual(self.observe_call()['classifier']['failure'], 'changed')
+        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions', '/v1/models'])
+
+    def test_switch_to_enforce_cannot_reuse_model_ledger(self):
+        self.begin_chat()
+        self.send()
+        self.store.write('config', dict(self.config, mode='enforce'))
+        directive = self.calls['pre_tool_call'][-1](**self.ids, tool_call_id='c2', tool_name='memory', args=NOTE)
+        self.assertEqual(directive['action'], 'block')
+        self.assertEqual(len(self.server.payloads), 1)

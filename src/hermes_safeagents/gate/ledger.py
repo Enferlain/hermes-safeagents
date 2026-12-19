@@ -6,6 +6,7 @@ The collector never waits for a model. A failed, saturated or stalled worker lea
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 import time
@@ -62,22 +63,25 @@ class Entry:
 
 class Worker:
     """One FIFO per collector. Never pass tool or agent text as a user row."""
-    def __init__(self, reader: Reader):
+    def __init__(self, reader: Reader, *, closed: threading.Event | None = None):
         self.reader = reader
+        self._pid = os.getpid()
         self._queue = queue.Queue(MAX_QUEUE)
-        self._closed = threading.Event()
+        self._closed = closed if closed is not None else threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name='gate-ledger')
         self._thread.start()
 
     def submit(self, entry, previous):
-        if not self._closed.is_set():
+        # A child inherits the queue's locks but not its reader thread. Leave rows pending.
+        if os.getpid() == self._pid and not self._closed.is_set():
             try:
                 self._queue.put_nowait((entry, tuple(previous)))
             except queue.Full:
                 pass
 
     def close(self):
-        self._closed.set()
+        if os.getpid() == self._pid:
+            self._closed.set()
 
     def _run(self):
         while not self._closed.is_set():
@@ -94,6 +98,8 @@ class Worker:
                 del entry, previous
 
     def _read(self, entry, previous):
+        if self._closed.is_set():
+            return None
         message = entry.message
         kind = self.reader.restriction(message)
         if type(kind) is not str or kind not in ('prohibited', 'ask', 'none'):
@@ -101,14 +107,18 @@ class Worker:
         lifted = []
         if not entry.arrival['historical'] and not entry.arrival['injected'] and not entry.arrival['unverified']:
             for prior in previous:
+                if self._closed.is_set():
+                    return None
                 if (prior.result and prior.result.kind != 'none' and prior.message.timestamp is not None
                         and message.timestamp is not None and prior.message.timestamp < message.timestamp
                         and self.reader.lifts(prior.message, message) is True):
                     lifted.append(prior.message.key)
-        return Reading(kind, tuple(lifted))
+        return None if self._closed.is_set() else Reading(kind, tuple(lifted))
 
     def resolve(self, evidence, facts, args, expires, redact):
         """Check applicability before any allowance. Never mutate the collector's snapshot."""
+        if os.getpid() != self._pid or self._closed.is_set():
+            return evidence
         entries = authority.active_restrictions(evidence)
         active = [e for e in entries if e['state'] == 'active']
         if not active or not redact or expires - time.perf_counter() < 0.1:
@@ -123,7 +133,7 @@ class Worker:
             def check():
                 results = {}
                 for entry in active:
-                    if expires - time.perf_counter() < 0.1:
+                    if self._closed.is_set() or expires - time.perf_counter() < 0.1:
                         break
                     results[entry['row_key']] = self.reader.applies(Message(**entry['message']), action)
                 return results

@@ -31,7 +31,17 @@ python scripts/check_gate_models.py --gate-config "$trial/config.json"
 
 For a pinned comparison add `"llama_cpp": {"model_path": "example.gguf", "build": "example-build", "context": 8192}` inside `inference` using the service's actual values. The client always uses 127.0.0.1, accepts bounded Content-Length or chunked replies (128 KiB decoded body limit), reuses the checked connection and verifies the returned model ID. An advertised alias cannot prove that the weights are shared. Verify residency on the service side.
 
-The optional section applies to the offline probe, including `--ledger` and `--compare-policy`. It never enables live classification or enforcement. Omit it to keep existing settings. The legacy runtime flags remain available separately. A configuration problem, outstanding store alert or identity mismatch cannot select an alternate endpoint.
+The optional `inference` section alone applies to the offline probe, including `--ledger` and `--compare-policy`. Omit it to keep existing settings. The legacy runtime flags remain available separately. A configuration problem, outstanding store alert or identity mismatch cannot select an alternate endpoint.
+
+### Model observation in Hermes
+
+The gate ships off. To opt in on an installed build with this feature, the owner must set `"mode": "observe"` and `"observe_model": true` alongside the existing `inference` object in `gate/config.json`, review and accept the changes, then restart Hermes. Omission or `false` keeps the probe separate. No environment variable enables this path.
+
+**Data boundary.** Only opt in with a trusted local service and verify that the route stays local. A loopback proxy can forward traffic. The background worker may send complete user messages and related assistant proposals to check restrictions, including messages from the observed history window. Action checks can include owner text, arguments, effects and unknowns. This happens even with evidence storage disabled. Detected secrets and incomplete messages leave checks pending. Redaction cannot guarantee removal of all sensitive data.
+
+Both checks use the same route. They check the accepted configuration and store alerts before connecting and again before posting evidence. A failed preflight sends no evidence. A response ID mismatch invalidates the reply after the POST. A settings change cannot recall evidence already sent. Restart after changing the route or withdrawing consent to discard the in-memory ledger and worker. Switching to off stops new inference requests, but local observation can continue until restart.
+
+Decision records show what would have happened, including the classifier result when consulted. The observer never grants permission or issues a tool directive. Switching a running model observer to enforce blocks calls until restart to keep its ledger out of enforcement. A fresh enforce registration uses code-only checks. No model is qualified for enforcement.
 
 ### Local proxy with a different response ID
 

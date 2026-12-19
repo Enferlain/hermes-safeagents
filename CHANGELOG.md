@@ -6,11 +6,13 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
-- Gate classifier adapters for a loopback decision model and a structured LLM reference. A separate synthetic smoke runner checks the protocol without touching private history. See [the results](docs/GATE_MODEL_SMOKE.md). Live registration remains unchanged.
+- [Model observation in Hermes](docs/GATE_MODEL_SMOKE.md#model-observation-in-hermes) connects the restriction worker and classifier to registered hooks with separate owner consent. It records proposed decisions without issuing directives. Existing probe configurations stay offline.
 
-- The gate can use a bounded, in-memory restriction worker and request-specific owner messages from the collector. Scripted tests cover compaction, unread rows, owner-only lifts, authority changes and partial input. The worker remains disconnected from live registration.
+- Gate classifier adapters for a loopback decision model and a structured LLM reference. A separate synthetic smoke runner checks the protocol without touching private history. See [the results](docs/GATE_MODEL_SMOKE.md).
 
-- Security gate, step 3 (offline only). Scripted classifiers can exercise the tool hook on synthetic owner messages. The gate checks verdict references, freshness and effects, and records the difference between a request for approval, an unusable allowance and a failed check. Live registration is unchanged.
+- The gate can use a bounded, in-memory restriction worker and request-specific owner messages from the collector. Scripted tests cover compaction, unread rows, owner-only lifts, authority changes and partial input.
+
+- Security gate, step 3 offline tests. Scripted classifiers can exercise the tool hook on synthetic owner messages. The gate checks verdict references, freshness and effects, and records the difference between a request for approval, an unusable allowance and a failed check.
 
 - Background turns in the pane (OpenSpec `pane-background-turns`): calls Hermes makes on its own, such as the skill and memory review after a turn, are shown under "Background review" (subagent and cron runs: "Background task"), never under your last message; everything else, compaction continuations included, stays under yours. Native tool rows record a text-free `task_shape` for this. `skill_manage` and `memory` calls preview their operations (`patch hermes-agent`, `add user`). The review's own arguments are never stored by Hermes, so its calls still show no target.
 

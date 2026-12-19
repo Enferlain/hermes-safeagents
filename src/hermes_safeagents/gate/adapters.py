@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import classifier as C
@@ -81,6 +82,7 @@ def _read(connection):
 class _Local:
     runtime: inference.ChatRoute
     environment: policy.Environment | None = None
+    permitted: Callable[[], bool] | None = field(default=None, kw_only=True, repr=False)
 
     @property
     def instructions(self):
@@ -132,6 +134,8 @@ class _Local:
             body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
             if len(body) > 2 * C.MAX_BYTES:
                 return C.Failure('incomplete')
+            if self.permitted is not None and not self.permitted():
+                return C.Failure('unavailable')
             remaining = expires - time.monotonic()
             if remaining < C.MIN_SECONDS:
                 return C.Failure('timeout')
@@ -143,6 +147,9 @@ class _Local:
             connection.request('GET', self.runtime.probe)
             if not self.runtime.matches(_read(connection)):
                 return C.Failure('identity')
+            # The owner may have withdrawn consent while the identity probe was in flight.
+            if self.permitted is not None and not self.permitted():
+                return C.Failure('unavailable')
             # Keep the verified connection. Do not reconnect to a replacement listener.
             remaining = expires - time.monotonic()
             if remaining < C.MIN_SECONDS:
@@ -362,9 +369,10 @@ class RestrictionReader:
         return {'applies': True, 'unrelated': False}.get(result)
 
 
-def configured(snapshot) -> DecisionModel | ReferenceModel:
-    """Construct an offline adapter from an accepted plugin snapshot without contacting the service."""
+def configured(snapshot, *, permitted=None) -> DecisionModel | ReferenceModel:
+    """Construct an adapter from an accepted plugin snapshot without contacting the service."""
     if snapshot.alerts:
         raise ValueError('gate settings have outstanding alerts')
     interface, route = inference.parse(snapshot.config.get('inference'))
-    return DecisionModel(route) if interface == 'decision' else ReferenceModel(route)
+    adapter = DecisionModel if interface == 'decision' else ReferenceModel
+    return adapter(route, permitted=permitted)

@@ -30,7 +30,9 @@ Keep Hermes imports in bridge.py. Isolate inference in a bounded client to a sep
 
 ### Plugin inference configuration
 
-Use an optional `inference` object in the plugin's accepted `gate/config.json`. The interface selects structured chat or native choice encoding. The loopback port and model alias identify the security route. A portable chat route checks the advertised model ID before sending synthetic evidence. Keep the existing llama.cpp identity checks for explicitly pinned runtimes. Reject unsupported fields and mismatched identities without trying another route. The gate supplies policy, evidence and budget. The service owns scheduling, context reuse and recovery. Configuration alone never enables live review.
+Use an optional `inference` object in the plugin's accepted `gate/config.json`. The interface selects structured chat or native choice encoding. The loopback port and model alias identify the security route. A portable chat route checks the advertised model ID before sending evidence. Keep the existing llama.cpp identity checks for explicitly pinned runtimes. Reject unsupported fields and mismatched identities without trying another route. The gate supplies policy, evidence and budget. The service owns scheduling, context reuse and recovery. An inference route alone permits only synthetic probes.
+
+At registration, require observe mode, a separate accepted `observe_model: true`, an accepted route and no store alerts before attaching a restriction worker and classifier. Both use the same local adapter. Check the original config and store alerts before connecting and again after preflight. A changed route requires a restart. Observation records hypothetical decisions without issuing directives or granting permission. If the running observer enters enforce mode, block until restart so enforcement never relies on its model-derived ledger. A fresh enforce registration uses the existing code-only path.
 
 ### Evaluation
 
