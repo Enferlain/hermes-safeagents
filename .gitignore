@@ -40,6 +40,7 @@
 !/scripts/check.py
 !/scripts/check_gate_models.py
 !/scripts/compare_gate.py
+!/scripts/compare_models.py
 !/scripts/report_gate.py
 !/scripts/deploy.py
 !/scripts/build_finding_titles.py

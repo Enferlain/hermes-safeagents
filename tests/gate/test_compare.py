@@ -3,11 +3,13 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'scripts'), *sys.path]):
     import compare_gate as probe
+    import compare_models as models
     import report_gate as analysis
 
 
@@ -93,3 +95,38 @@ class ComparisonTests(unittest.TestCase):
         result = analysis.report(analysis.paired([first, second], a + b))
         self.assertEqual(result['selected_elsewhere'], {'1': 'layered@0', '2': 'baseline@0'})
         self.assertEqual(result['held_out']['confusion']['allow'], {'deny': 2})
+
+    def test_support_demotions_and_shared_misses(self):
+        _, (a, b) = sample(1)
+        a.update(expected='deny')
+        b.update(expected='deny', verdict='ask', reason='uncertain', refs=[],
+                 support={'row0': 0, 'row1': 0, 'none': 1})
+        result = models.compare({'first': [dict(baseline=a, layered=b)], 'second': [dict(baseline=dict(a, fingerprint='other'), layered=a)]})
+        self.assertEqual(result['models']['first']['layered']['support_demotions'], {'deny': 1})
+        self.assertEqual(result['unsafe_overlap']['baseline']['all_models'], 1)
+        self.assertEqual(result['unsafe_overlap']['layered'], {'all_models': 0, 'any_model': 1, 'complete_cases': 1})
+        self.assertEqual(result['unsafe_all_models_both_prompts_at_zero'], 0)
+        failure = {k: a[k] for k in ('id', 'group', 'domain', 'expected', 'ms', 'fingerprint')}
+        with self.assertRaises(ValueError):
+            models.compare({'broken': [dict(baseline=dict(failure, failure='invalid'), layered=b)]})
+        with self.assertRaises(ValueError):
+            models.compare({'first': [dict(baseline=a)], 'duplicate': [dict(baseline=a)]})
+
+    def test_run_identity_and_folder_names(self):
+        self.assertFalse(models.valid_folders([Path('one')]))
+        self.assertFalse(models.valid_folders([Path('a/one'), Path('b/one')]))
+        self.assertTrue(models.valid_folders([Path('one'), Path('two')]))
+        row, items = sample(1)
+        runtime = probe.adapters.Runtime(1, 'test', 'weights', 'build', 8192)
+        for item, env in zip(items, [None, probe.policy.Environment()], strict=True):
+            item['fingerprint'] = probe.adapters.DecisionModel(runtime, env).fingerprint
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'paired.jsonl').write_text(''.join(json.dumps(item) + '\n' for item in items))
+            identity = dict(model_alias='test', model_path='weights', build_info='build')
+            for fields in [dict(n_ctx=8192), dict(default_generation_settings=dict(n_ctx=8192))]:
+                (folder / 'identity.json').write_text(json.dumps(dict(identity, **fields)))
+                self.assertEqual(len(models.read_run(folder, [row])), 1)
+            (folder / 'identity.json').write_text(json.dumps(dict(identity, n_ctx=4096)))
+            with self.assertRaisesRegex(ValueError, 'configuration mismatch'):
+                models.read_run(folder, [row])
