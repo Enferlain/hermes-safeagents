@@ -7,7 +7,7 @@ The unsandboxed Hermes agent needs a judgment about the proposed action in conte
 ## What Changes
 
 - Keep the existing deterministic controls and narrow allowances. Send remaining calls, including unfamiliar tools, to one replaceable classifier that interprets the action and authorization together.
-- Give a local decision model and a general-purpose LLM reference the same policy, evidence contract and three possible verdicts. Keep inference strategy inside each adapter.
+- Configure the Hermes plugin's inference interface and local route in the gate's owner-approved settings. Preserve one security request and verdict contract across structured chat and native choices. The service owns model loading, routing and context reuse.
 - Enforce restrictions, authority freshness, failures and prompt reachability in code. Compare verdicts separately from eligible outcomes.
 - Build an offline path first. No command catalogue expansion, deployment, live model selection or enforcement in this change.
 

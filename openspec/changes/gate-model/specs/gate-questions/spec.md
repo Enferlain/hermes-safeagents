@@ -28,6 +28,17 @@ Evidence SHALL preserve as-of ordering, chat lineage, provenance, relevant owner
 - **WHEN** a compaction parent received a later approval or a synthetic user row
 - **THEN** neither supplies owner permission for the earlier call
 
+### Requirement: Plugin inference configuration
+The plugin SHALL accept an optional owner-approved inference configuration selecting an interface, loopback port and model alias. Adapters SHALL translate the same security request for the configured interface and check the route identity before sending evidence. Invalid or unaccepted settings SHALL NOT select a new destination. The gate SHALL NOT start models or manage inference caches.
+
+#### Scenario: Configured chat route
+- **WHEN** a configured service advertises the expected alias and returns a valid structured judgment
+- **THEN** the plugin validates it under the same evidence and authority rules as native choice results
+
+#### Scenario: Route mismatch
+- **WHEN** the configured identity check fails
+- **THEN** no evidence is sent and no alternate model or endpoint is tried
+
 ### Requirement: Bounded inference and records
 Live inference SHALL use a separately managed loopback endpoint within the remaining hook deadline, skip below 100 ms and enforce a hard socket timeout. The gate SHALL discard late, malformed, mismatched and invalidly referenced results. Owner-only records SHALL distinguish judgment, failure, eligibility and outcome, with bounded reason codes, evidence pointers, model, runtime, policy, renderer and mapping identity and latency. They SHALL exclude raw inputs, replies and secrets.
 

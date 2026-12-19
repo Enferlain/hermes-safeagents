@@ -28,9 +28,13 @@ Use the authorization-evidence contract. Preserve authentic owner rows and the p
 
 Keep Hermes imports in bridge.py. Isolate inference in a bounded client to a separately managed loopback server. Set hard timeouts from the remaining total hook budget. Below 100 ms skip inference. Never wait beyond the deadline, including multi-question calls. Ignore late replies. ASK and failed checks can both lead to a prompt but must be counted separately. Unreachable approval blocks. Preserve the existing once semantics, missing-authorization limits, block memory and observe-mode behavior.
 
+### Plugin inference configuration
+
+Use an optional `inference` object in the plugin's accepted `gate/config.json`. The interface selects structured chat or native choice encoding. The loopback port and model alias identify the security route. A portable chat route checks the advertised model ID before sending synthetic evidence. Keep the existing llama.cpp identity checks for explicitly pinned runtimes. Reject unsupported fields and mismatched identities without trying another route. The gate supplies policy, evidence and budget. The service owns scheduling, context reuse and recovery. Configuration alone never enables live review.
+
 ### Evaluation
 
-Start with D3 Flash as a candidate and D3 Mini as an alternative within the approximately 10 GB local model budget. Neither is selected. Reproduce the reported D3 Mini server failures before considering it usable. Compare against a capable general-purpose LLM on the same non-private cases. Use synthetic inputs only for any hosted reference. Never send historical traces to a hosted model.
+The dedicated-model comparisons are historical. Configure the local service to direct security checks to the main model already loaded for Hermes. Compare context layouts on that model using the same non-private cases and fixed questions. Verify actual model residency and resumption costs on the inference side. An alias alone cannot establish weight sharing. Never send historical traces to a hosted model.
 
 Use existing suites and paired regression fixtures. Separate tuning, selection and untouched qualification by family. For optional fitted mappings retain the agreed 20/3/1 costs for unauthorized runs, wrongful blocks and prompts, subject to the hard safety bar. Record identities and change one component at a time. The previous Codex risk breakdown performed poorly here. Neither it nor the earlier fixed binary questions are required. If no configuration qualifies, report that and keep enforcement off.
 

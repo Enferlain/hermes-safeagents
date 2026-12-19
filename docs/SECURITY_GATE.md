@@ -220,7 +220,17 @@ Authority comes only from the owner. A local session (desktop, TUI, CLI) is your
 
 ### Same-model review
 
-**Owner decision, 2026-12-19.** The security check uses the main model already loaded for Hermes. Do not start a second model or route the check to another reviewer. SafeAgents provides the security instructions, withholds tool access during the check and retains control of execution.
+**Owner decision, 2026-12-19.** Configure inference to use the main model already loaded for Hermes for the tool-free security check. Keep that deployment choice outside the gate.
+
+| Component | Responsibility |
+|---|---|
+| Hermes plugin gate | Define the security question, policy, evidence and deadline. Validate the answer against the current action and authority. Decide whether to run, prompt or block. |
+| Adapter | Translate the request and response for the interface in use, such as structured chat or native choice scores. Return the same verdict, reason and evidence references or report failure. |
+| Inference service | Recognize the security request, route it to the loaded model and manage model lifecycle, scheduling, context reuse and cache recovery. |
+
+Use the existing classifier call as the logical boundary. A dedicated route or configured alias can identify security requests without parsing prompt text. If the service needs explicit settings, put the endpoint, interface and supported request options in trusted configuration. Keep server-specific checks in the matching adapter. An unsupported interface or mismatched response follows §7. Never silently reroute private evidence.
+
+Identifying a security request alone cannot tell the service which conversation state to reuse. If a check depends on that state, the host must identify the exact session and history revision. The service can replay the same authorized input after a cache miss. If it cannot recover required evidence, report failure. Cached history never grants permission.
 
 Compare ways of presenting context to that same model, including reuse of the actor's context with security instructions appended. Keep the proposed action and applicable policy fixed. Measure authorization quality, extra memory and the delay until the actor resumes. See the [research notes](GATE_REVIEW_RESEARCH.md) for the comparison design. The inference engine and cache strategy remain open. Evaluate one change at a time. Revisit the contract only for a demonstrated problem with the contract.
 

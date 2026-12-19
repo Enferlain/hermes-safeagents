@@ -1,6 +1,6 @@
 # SafeAgents reviewer research
 
-**Owner decision, 2026-12-19. The same loaded main model proposes actions and checks them.** SafeAgents supplies the security instructions and enforces the result. The check cannot call tools. There is one model allocation. The inference engine, context layout and cache strategy remain open.
+**Owner decision, 2026-12-19. Configure inference to use the same loaded main model for proposing and checking actions.** The Hermes plugin supplies the security instructions and evidence, validates the answer and enforces policy. The check cannot call tools. Model selection, loading and cache management belong to the inference service. Interface differences such as chat versus native choices belong in adapters. The engine, context layout and cache strategy remain open.
 
 The [full research report](shared-model-review-research.md) covers six questions and explores alternatives beyond the [current gate plan](SECURITY_GATE.md#same-model-review). Its references to other reviewer models are background research. The external findings still need local validation. Enforcement is unchanged.
 

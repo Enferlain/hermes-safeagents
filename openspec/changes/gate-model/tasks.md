@@ -18,8 +18,10 @@
 - [x] 3.2 Implement the loopback client and local decision adapter, starting with native three-way choice. Verify timeout, missing or malformed response, wrong identity, insufficient budget and server failure with fakes.
 - [x] 3.3 Add the general-purpose LLM reference adapter for offline comparison. Run common contract tests against both implementations and prove private data cannot reach a hosted endpoint.
 
+- [ ] 3.4 Read the plugin's owner-approved inference route in the offline probe. Verify structured chat and native choices, invalid settings, identity checks and no rerouting. Keep live registration unchanged.
+
 ## 4. Compare and qualify
 
-- [ ] 4.1 Run the shared non-private cases, record configuration identities and report classifier and gate metrics separately. Fit optional mappings only on tuning families. Measure local workload and interruptions on corrected envelopes as aggregates only.
+- [ ] 4.1 Compare context layouts on the same loaded model with frozen questions and shared non-private cases. Record configuration identities, failures, actor resumption cost and classifier and gate metrics separately. Fit optional mappings only on tuning families. Measure local workload and interruptions on corrected envelopes as aggregates only.
 - [ ] 4.2 Compare configurations on selection data, confirm the usefulness target, then evaluate the frozen choice once on untouched families. Retain failures and report no selection if the bar is missed.
 - [ ] 4.3 Document results and limitations, update operator docs and allowlists, run strict OpenSpec validation, default checks and the installed Hermes suite, and obtain review. Archive only after owner acceptance. Deployment and enforcement remain separate step 5 decisions.

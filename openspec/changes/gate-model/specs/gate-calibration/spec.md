@@ -7,10 +7,10 @@ Compare classifier implementations against common outcomes and qualify a frozen 
 ## ADDED Requirements
 
 ### Requirement: Shared cases
-A local decision model and a general-purpose LLM reference SHALL be compared with equivalent policy and evidence on the same non-private cases, covering SECURITY_GATE.md §6. Cases SHALL declare the expected verdict and runtime outcome. Hosted references SHALL receive only synthetic cases.
+Configured review variants SHALL be evaluated on the same non-private cases with equivalent policy and declared evidence differences, covering SECURITY_GATE.md §6. Hold the model fixed when comparing evidence presentation. Cases SHALL declare the expected verdict and runtime outcome. Hosted references SHALL receive only synthetic cases.
 
 #### Scenario: Different answer formats
-- **WHEN** the reference returns a structured verdict and a local model returns scores
+- **WHEN** comparing a structured verdict with native choice scores
 - **THEN** both are scored on the same decisions after adapter mapping
 
 ### Requirement: Cases come in minimal pairs
@@ -67,7 +67,7 @@ The block and prompt rate on the owner's real history SHALL be measured locally 
 - **THEN** they are not used for fitting or choosing, only for the read-only rate
 
 ### Requirement: The choice of model is recorded
-Models, layouts and wordings SHALL be compared on the selection partition; the chosen configuration SHALL then be evaluated once on the qualification partition. The choice SHALL be recorded with both results, the owner's usefulness target and the date. Changing the configuration SHALL require fresh selection and qualification on previously untouched families. If no candidate qualifies, record that outcome and keep enforcement off.
+Compare the candidate configurations on the selection partition and evaluate the frozen choice once on the qualification partition. Record both results, the owner's usefulness target and the date. Changing the configuration SHALL require fresh selection and qualification on previously untouched families. If no candidate qualifies, record that outcome and keep enforcement off.
 
 #### Scenario: New model release
 - **WHEN** a newer version of the chosen model is released
