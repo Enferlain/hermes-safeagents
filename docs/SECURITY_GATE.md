@@ -6,6 +6,8 @@
 
 This document replaces `STAGE5_GATE_PLAN.md`, whose premise was dropped. That premise was benchmark-driven, shadow-first, and asked where it should have denied.
 
+See [reviewer research](GATE_REVIEW_RESEARCH.md) for shared-model inference findings, cache limitations and open design questions. The inference engine remains undecided.
+
 ## 1. Purpose
 
 The main Hermes agent is deliberately not sandboxed. The plugin's job is to catch **accidents, overreach and manipulation during normal work**:

@@ -35,6 +35,7 @@
 !/docs/SECURITY_GATE.md
 !/docs/GATE_INVENTORY.md
 !/docs/GATE_MODEL_SMOKE.md
+!/docs/GATE_REVIEW_RESEARCH.md
 
 /scripts/*
 !/scripts/check.py
