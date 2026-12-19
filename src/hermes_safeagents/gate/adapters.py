@@ -64,6 +64,14 @@ def _read(connection):
     response = connection.getresponse()
     if response.status != 200:
         raise OSError('inference server error')
+    if response.chunked:
+        if response.getheader('Content-Length') is not None or response.getheader('Transfer-Encoding').lower() != 'chunked':
+            raise ValueError('ambiguous response framing')
+        # Bound decoded bytes across all chunks, including a single oversized chunk.
+        data = response.read(MAX_REPLY + 1)
+        if len(data) > MAX_REPLY:
+            raise ValueError('oversized response')
+        return _parse(data)
     if response.length is None or response.length > MAX_REPLY:
         raise ValueError('unbounded response')
     return _parse(response.read())
@@ -146,7 +154,7 @@ class _Local:
             response = _read(connection)
             if time.monotonic() >= expires:
                 return C.Failure('timeout')
-            if response['model'] != self.runtime.alias:
+            if response['model'] != self.runtime.response_model:
                 return C.Failure('identity')
             return decode(payload, response)
         except TimeoutError:

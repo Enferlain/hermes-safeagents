@@ -57,6 +57,33 @@ class InferenceTests(Fixtures, unittest.TestCase):
         self.assertEqual(self.server.paths, ['/v1/models'] * 4)
         self.assertFalse(self.server.payloads)
 
+    def test_proxy_keeps_route_and_response_id_distinct(self):
+        self.server.chunked = True
+        self.server.props = {'data': [{'id': 'peer/fixture'}]}
+        self.server.reply = chat()
+        route = dict(self.route, model='peer/fixture')
+        original = self.save(route)
+        self.assertEqual(original.classify(REQUEST), C.Failure('identity'))
+        adapter = self.save(dict(route, response_model='fixture'))
+        self.assertNotEqual(original.fingerprint, adapter.fingerprint)
+        self.assertEqual(adapter.classify(REQUEST), C.Verdict('r1', 'allow', 'authorized', (0,)))
+        self.assertEqual(self.server.payloads[-1]['model'], 'peer/fixture')
+        self.server.reply['model'] = 'other/fixture'
+        self.assertEqual(adapter.classify(REQUEST), C.Failure('identity'))
+        self.server.props = {'data': [{'id': 'fixture'}]}
+        self.assertEqual(adapter.classify(REQUEST), C.Failure('identity'))
+        self.assertEqual(self.server.paths[-1], '/v1/models')
+
+    def test_chunked_responses_retain_byte_limit(self):
+        adapter = self.save(self.route)
+        self.server.chunked = True
+        self.server.props = {'data': [{'id': 'fixture'}], 'pad': ' ' * M.MAX_REPLY}
+        self.assertEqual(adapter.classify(REQUEST), C.Failure('invalid'))
+        self.assertFalse(self.server.payloads)
+        self.server.props.pop('pad')
+        self.server.reply = dict(chat(), pad=' ' * M.MAX_REPLY)
+        self.assertEqual(adapter.classify(REQUEST), C.Failure('invalid'))
+
     def test_legacy_pins_and_fingerprints(self):
         for kind, original in [('chat', self.reference), ('decision', self.decision)]:
             route = dict(self.route, interface=kind, llama_cpp=self.pin)
@@ -73,6 +100,7 @@ class InferenceTests(Fixtures, unittest.TestCase):
         original = self.path.read_bytes()
         for change in (dict(port=True), dict(port=0), dict(port=65536), dict(model=' '),
                        dict(interface='decision'), dict(interface='unknown'), dict(host='remote'),
+                       dict(response_model=' '), dict(response_model=None), dict(response_model='x', llama_cpp=self.pin),
                        dict(tools=[]), dict(llama_cpp={}), dict(llama_cpp=dict(self.pin, context=False))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.save(dict(self.route, **change))

@@ -4,6 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+def _valid_name(name):
+    return type(name) is str and bool(name) and name == name.strip() and name.isprintable()
+
+
 @dataclass(frozen=True)
 class ChatRoute:
     """A model-list check identifies an advertised route, not the underlying weights."""
@@ -12,10 +16,12 @@ class ChatRoute:
     probe = '/v1/models'
 
     def __post_init__(self):
-        if (type(self.port) is not int or not 1 <= self.port <= 65535
-                or type(self.alias) is not str or not self.alias or self.alias != self.alias.strip()
-                or not self.alias.isprintable()):
+        if type(self.port) is not int or not 1 <= self.port <= 65535 or not _valid_name(self.alias):
             raise ValueError('invalid inference route')
+
+    @property
+    def response_model(self):
+        return self.alias
 
     def matches(self, reply):
         models = reply.get('data') if isinstance(reply, dict) else None
@@ -24,6 +30,24 @@ class ChatRoute:
 
     def identity(self):
         return [self.probe, self.port, self.alias]
+
+
+@dataclass(frozen=True)
+class ProxiedChatRoute(ChatRoute):
+    """Some routers advertise a qualified name but return the exact upstream model ID."""
+    upstream: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not _valid_name(self.upstream):
+            raise ValueError('invalid response model')
+
+    @property
+    def response_model(self):
+        return self.upstream
+
+    def identity(self):
+        return [*super().identity(), self.upstream]
 
 
 @dataclass(frozen=True)
@@ -58,6 +82,8 @@ def parse(value) -> tuple[str, ChatRoute]:
     keys = {'interface', 'port', 'model'}
     if value.keys() == keys and value['interface'] == 'chat':
         return 'chat', ChatRoute(value['port'], value['model'])
+    if value.keys() == keys | {'response_model'} and value['interface'] == 'chat':
+        return 'chat', ProxiedChatRoute(value['port'], value['model'], value['response_model'])
     if value.keys() == keys | {'llama_cpp'} and value['interface'] in ('chat', 'decision'):
         pin = value['llama_cpp']
         if isinstance(pin, dict) and pin.keys() == {'model_path', 'build', 'context'}:

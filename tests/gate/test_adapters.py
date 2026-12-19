@@ -39,12 +39,20 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, value, status=200):
         data = value if isinstance(value, bytes) else json.dumps(value).encode()
         self.send_response(status)
-        self.send_header('Content-Length', str(len(data)))
+        if self.server.chunked:
+            self.send_header('Transfer-Encoding', 'chunked')
+        else:
+            self.send_header('Content-Length', str(len(data)))
         if status == 302:
             self.send_header('Location', 'https://example.invalid/never')
         self.end_headers()
         try:
-            if self.server.trickle:
+            if self.server.chunked:
+                for part in (data[:5], data[5:]):
+                    if part:
+                        self.wfile.write(f'{len(part):x}\r\n'.encode() + part + b'\r\n')
+                self.wfile.write(b'0\r\n\r\n')
+            elif self.server.trickle:
                 for byte in data:
                     self.wfile.write(bytes([byte]))
                     time.sleep(.01)
@@ -82,6 +90,7 @@ class Fixtures:
         self.server.props = {'model_alias': 'fixture', 'model_path': 'fixture.gguf', 'build_info': 'test-build',
                              'default_generation_settings': {'n_ctx': 8192}}
         self.server.status = 200
+        self.server.chunked = False
         self.server.trickle = False
         self.server.delay = 0
         self.server.reply = native()

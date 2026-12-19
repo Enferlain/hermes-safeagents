@@ -29,9 +29,24 @@ python scripts/check_gate_models.py --gate-config "$trial/config.json"
 | `chat` with `llama_cpp` | `GET /props` must match the alias and all pinned fields. | The original llama.cpp chat format. |
 | `decision` | Requires `llama_cpp` and the same pinned identity check. | Native choices at `/v1/systemone`. |
 
-For a pinned comparison add `"llama_cpp": {"model_path": "example.gguf", "build": "example-build", "context": 8192}` inside `inference` using the service's actual values. The client always uses 127.0.0.1, requires bounded replies with Content-Length, reuses the checked connection and verifies the returned model ID. An advertised alias cannot prove that the weights are shared. Verify residency on the service side.
+For a pinned comparison add `"llama_cpp": {"model_path": "example.gguf", "build": "example-build", "context": 8192}` inside `inference` using the service's actual values. The client always uses 127.0.0.1, accepts bounded Content-Length or chunked replies (128 KiB decoded body limit), reuses the checked connection and verifies the returned model ID. An advertised alias cannot prove that the weights are shared. Verify residency on the service side.
 
 The optional section applies to the offline probe, including `--ledger` and `--compare-policy`. It never enables live classification or enforcement. Omit it to keep existing settings. The legacy runtime flags remain available separately. A configuration problem, outstanding store alert or identity mismatch cannot select an alternate endpoint.
+
+### Local proxy with a different response ID
+
+For the owner-started Strata peer behind llama-swap, the following is the tested `inference` section. The peer name is part of the advertised route. The upstream model name is the exact ID returned in a completion.
+
+```json
+{
+  "interface": "chat",
+  "port": 8080,
+  "model": "strata-memory/qwen4-memory",
+  "response_model": "qwen4-memory"
+}
+```
+
+The optional `response_model` is available only on the unpinned chat interface. Without it, the returned ID must equal `model`. Preflight always checks the full request name. There is no suffix matching, automatic alias discovery or retry against a different service. The [Strata measurements](GATE_REVIEW_RESEARCH.md#strata-local-trial-2026-12-19) describe the behavior of this specific route. It reuses an existing service configuration for testing. It is not a permanent assignment of the memory route to security checks.
 
 ## Results
 
