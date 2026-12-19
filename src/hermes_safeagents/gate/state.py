@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import inference
 from .facts import ALWAYS_ASK_OPERATIONS
 
 DEFAULT_ROOT = Path.home() / '.hermes' / 'hermes-safeagents' / 'gate'
@@ -346,6 +347,10 @@ class GateState:
         of the held value), so writing on top of another process's widening does not adopt it."""
         if not _valid(kind, value):
             raise ValueError(f'invalid {kind}')
+        # Validate routing at acceptance. A bad route in an unaccepted edit
+        # must not suppress a stricter mode or owner removal in the same file.
+        if kind == 'config' and 'inference' in value:
+            inference.parse(value['inference'])
         data = _encode(kind, value)
         key = self._key(create=True)
         sha = _sha(data)
@@ -417,6 +422,8 @@ class GateState:
             for kind, name in FILES.items():
                 raw = self._read_file(name)
                 value = copy.deepcopy(DEFAULTS[kind]) if raw is None else _decode(kind, raw)
+                if kind == 'config' and isinstance(value, dict) and 'inference' in value and not _valid(kind, value):
+                    raise ValueError('invalid config.json, fix before initializing')
                 self._write_kind(kind, value if _valid(kind, value) else copy.deepcopy(DEFAULTS[kind]))
             self._cache_key = None
 

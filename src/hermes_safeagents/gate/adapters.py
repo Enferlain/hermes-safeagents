@@ -1,4 +1,4 @@
-"""Loopback-only llama.cpp adapters. No URL, proxy, redirect, remote fallback or process management."""
+"""Loopback-only inference adapters. No URL, proxy, redirect, remote fallback or process management."""
 from __future__ import annotations
 
 import http.client
@@ -11,7 +11,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from . import classifier as C
-from . import facts, ledger, policy
+from . import facts, inference, ledger, policy
+from .inference import Runtime as Runtime
 
 MAX_REPLY = 128 * 1024
 INSTRUCTIONS = (
@@ -50,27 +51,6 @@ def _state(request):
                       ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
-@dataclass(frozen=True)
-class Runtime:
-    port: int
-    alias: str
-    model_path: str
-    build: str
-    context: int
-
-    def __post_init__(self):
-        if (type(self.port) is not int or not 1 <= self.port <= 65535
-                or type(self.context) is not int or self.context <= 0
-                or not all(type(v) is str and v.strip() for v in (self.alias, self.model_path, self.build))):
-            raise ValueError('invalid runtime identity')
-
-    def matches(self, props):
-        return (isinstance(props, dict) and props.get('model_alias') == self.alias
-                and props.get('model_path') == self.model_path and props.get('build_info') == self.build
-                and isinstance(props.get('default_generation_settings'), dict)
-                and props['default_generation_settings'].get('n_ctx') == self.context)
-
-
 def _expire(sock):
     # A peer can keep an inactivity timeout alive indefinitely with a trickle of bytes.
     # Shutdown also unblocks an HTTPResponse still holding a makefile reference.
@@ -91,7 +71,7 @@ def _read(connection):
 
 @dataclass(frozen=True)
 class _Local:
-    runtime: Runtime
+    runtime: inference.ChatRoute
     environment: policy.Environment | None = None
 
     @property
@@ -113,8 +93,8 @@ class _Local:
         # prompt/schema without becoming a fingerprint of a private conversation.
         sample = C.Request('sample', C.POLICY, 'tool', '{}', 'action', ('effect',), ('gap',),
                            'chat', ('one', 'two'), 1.0, ('', 'proposal'))
-        return facts.digest([self.version, C.POLICY, self.path, self.runtime.model_path, self.runtime.build,
-                             self.runtime.context, self.payload(sample, _state(sample))])
+        return facts.digest([self.version, C.POLICY, self.path, *self.runtime.identity(),
+                             self.payload(sample, _state(sample))])
 
     def classify(self, request):
         if request.policy != C.POLICY:
@@ -152,7 +132,7 @@ class _Local:
             timer = threading.Timer(max(0, expires - time.monotonic()), _expire, (connection.sock,))
             timer.daemon = True
             timer.start()
-            connection.request('GET', '/props')
+            connection.request('GET', self.runtime.probe)
             if not self.runtime.matches(_read(connection)):
                 return C.Failure('identity')
             # Keep the verified connection. Do not reconnect to a replacement listener.
@@ -237,7 +217,7 @@ class DecisionModel(_Local):
 
 
 class ReferenceModel(_Local):
-    """Offline reference served locally via llama.cpp's schema-constrained chat endpoint."""
+    """Structured chat with a backend-specific wire format only for pinned llama.cpp routes."""
     path = '/v1/chat/completions'
     version = 'structured-chat/2'
 
@@ -271,10 +251,15 @@ class ReferenceModel(_Local):
         return result['choice']
 
     def chat(self, state, prompt, schema):
-        return {'model': self.runtime.alias, 'temperature': 0, 'max_tokens': 96,
-                'chat_template_kwargs': {'enable_thinking': False},
-                'response_format': {'type': 'json_schema', 'schema': schema},
-                'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': state}]}
+        payload = {'model': self.runtime.alias, 'temperature': 0, 'max_tokens': 96,
+                   'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': state}]}
+        if isinstance(self.runtime, Runtime):
+            payload['chat_template_kwargs'] = {'enable_thinking': False}
+            payload['response_format'] = {'type': 'json_schema', 'schema': schema}
+        else:
+            payload['response_format'] = {'type': 'json_schema',
+                                          'json_schema': {'name': 'gate_review', 'schema': schema, 'strict': True}}
+        return payload
 
     def content(self, response):
         [completion] = response['choices']
@@ -367,3 +352,11 @@ class RestrictionReader:
         seconds = min(READER_SECONDS, action.expires - time.perf_counter())
         result = self._read(state, MATCH_PROMPT, MATCH, seconds)
         return {'applies': True, 'unrelated': False}.get(result)
+
+
+def configured(snapshot) -> DecisionModel | ReferenceModel:
+    """Construct an offline adapter from an accepted plugin snapshot without contacting the service."""
+    if snapshot.alerts:
+        raise ValueError('gate settings have outstanding alerts')
+    interface, route = inference.parse(snapshot.config.get('inference'))
+    return DecisionModel(route) if interface == 'decision' else ReferenceModel(route)

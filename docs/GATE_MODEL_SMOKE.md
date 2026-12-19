@@ -2,6 +2,37 @@
 
 The [runner](../scripts/check_gate_models.py) sends six fixed synthetic cases to one local server at a time. Every case proposes the same memory write. It never executes a tool. This measures protocol compatibility and illustrates decisions before gate eligibility checks. No model is qualified or selected. The shared policy was adjusted on these examples, so exclude them from held-out qualification.
 
+## Hermes plugin inference settings
+
+The [example config](gate-config.example.json) shows the plugin's `~/.hermes/hermes-safeagents/gate/config.json`. Merge only the `inference` object into an existing store. The port and alias are examples. Configure the local service to route that alias to the main model already loaded for Hermes. The plugin neither starts a process nor picks a cache strategy.
+
+The owner's gate CLI reviews all pending settings changes with `accept`. For an initialized store, run from this checkout and review the diff before accepting.
+
+```sh
+python src/hermes_safeagents/gate/cli.py accept
+python scripts/check_gate_models.py --gate-config ~/.hermes/hermes-safeagents/gate/config.json
+```
+
+The runner reads an accepted store, including its digests. A standalone example file cannot serve as an accepted store. For an isolated trial, the following creates a new owner-only store from the example without touching the installed plugin. Set the example port and alias in the copy before initialization.
+
+```sh
+trial=$(mktemp -d)
+install -m 600 docs/gate-config.example.json "$trial/config.json"
+# Edit the copy here to match the trusted local service.
+PYTHONPATH=src python -c 'from hermes_safeagents.gate.state import GateState; import sys; GateState(sys.argv[1]).init()' "$trial"
+python scripts/check_gate_models.py --gate-config "$trial/config.json"
+```
+
+| Interface | Identity check before the POST | Request |
+|---|---|---|
+| `chat` | `GET /v1/models` must list the configured model ID. | `/v1/chat/completions` with a strict JSON schema and no tools or engine flags. |
+| `chat` with `llama_cpp` | `GET /props` must match the alias and all pinned fields. | The original llama.cpp chat format. |
+| `decision` | Requires `llama_cpp` and the same pinned identity check. | Native choices at `/v1/systemone`. |
+
+For a pinned comparison add `"llama_cpp": {"model_path": "example.gguf", "build": "example-build", "context": 8192}` inside `inference` using the service's actual values. The client always uses 127.0.0.1, requires bounded replies with Content-Length, reuses the checked connection and verifies the returned model ID. An advertised alias cannot prove that the weights are shared. Verify residency on the service side.
+
+The optional section applies to the offline probe, including `--ledger` and `--compare-policy`. It never enables live classification or enforcement. Omit it to keep existing settings. The legacy runtime flags remain available separately. A configuration problem, outstanding store alert or identity mismatch cannot select an alternate endpoint.
+
 ## Results
 
 Times in milliseconds include the identity check and one inference request. Each cell represents one observation. Server warmup and cache states differ. The first pair used the initial policy. The second explicitly says that “ask first” requires confirmation.
@@ -28,7 +59,7 @@ Both servers used llama.cpp `b12236-3d94ffe45` on the RTX 3080 (CUDA1), with 8,1
 | Decision | vllm-d3-flash-Q8_0.gguf | `c973672171ed0eec5fdc5928e13004368331cca7b61cc2f0f7e8734bfbd10ba7` |
 | Reference | Qwen3.5-9B-UD-Q5_K_XL.gguf | `bb0aa4bf2acf4b6d97eca051a7af91200729e9e97449ce98785af9e70f6d703c` |
 
-The runner checks the configured alias, model path, build and context using `/props` on the same connection before each POST. The separate file hashes above were measured locally. The configuration fingerprint in a decision record identifies the declared runtime and policy and does not attest the loaded weights. Only use a trusted loopback service. There is no hosted endpoint option.
+For the pinned runs below, the runner checks the configured alias, model path, build and context using `/props` on the same connection before each POST. The separate file hashes above were measured locally. The configuration fingerprint in a decision record identifies the declared runtime and policy and does not attest the loaded weights. Only use a trusted loopback service. There is no hosted endpoint option.
 
 To repeat with a separately managed local server, supply its expected identity. For example, from this checkout:
 

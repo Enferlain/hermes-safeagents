@@ -13,9 +13,13 @@ M = gate('adapters')
 L = gate('ledger')
 
 
-def run(args, cases):
-    runtime = M.Runtime(args.port, args.alias, args.model_path, args.build, args.context)
-    model = M.DecisionModel(runtime) if args.adapter == 'decision' else M.ReferenceModel(runtime)
+def run(args, cases, snapshot=None):
+    # The fixture loads the plugin in its own package, including its verdict types.
+    if snapshot is not None:
+        model = M.configured(snapshot)
+    else:
+        runtime = M.Runtime(args.port, args.alias, args.model_path, args.build, args.context)
+        model = M.DecisionModel(runtime) if args.adapter == 'decision' else M.ReferenceModel(runtime)
     reader = M.RestrictionReader(model)
     failed = False
 
@@ -58,7 +62,14 @@ def run(args, cases):
             test.gate.classifier = model
             selected = reader
             if name == 'identity-error':
-                selected = M.RestrictionReader(type(model)(replace(runtime, build=runtime.build + '-wrong')))
+                if isinstance(model.runtime, M.Runtime):
+                    wrong = replace(model.runtime, build=model.runtime.build + '-wrong')
+                    selected = M.RestrictionReader(replace(model, runtime=wrong))
+                else:
+                    # Simulate a missing advertised ID without ever requesting a different model.
+                    mismatch = mock.Mock(wraps=model, fingerprint=model.fingerprint)
+                    mismatch.read_choice.return_value = M.C.Failure('identity')
+                    selected = M.RestrictionReader(mismatch)
             worker = L.Worker(selected)
             test.addCleanup(worker.close)
             collector = test.gate.collector = EV.EvidenceCollector(

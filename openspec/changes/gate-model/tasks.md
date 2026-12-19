@@ -17,8 +17,7 @@
 - [x] 3.1 Check upstream and benchmark revisions before model runs. In safeagents-eval smoke-test runtime identity, answer mapping, context limits, latency and errors on the RTX 3080. Investigate D3 Mini failures if used.
 - [x] 3.2 Implement the loopback client and local decision adapter, starting with native three-way choice. Verify timeout, missing or malformed response, wrong identity, insufficient budget and server failure with fakes.
 - [x] 3.3 Add the general-purpose LLM reference adapter for offline comparison. Run common contract tests against both implementations and prove private data cannot reach a hosted endpoint.
-
-- [ ] 3.4 Read the plugin's owner-approved inference route in the offline probe. Verify structured chat and native choices, invalid settings, identity checks and no rerouting. Keep live registration unchanged.
+- [x] 3.4 Read the plugin's owner-approved inference route in the offline probe. Verify structured chat and native choices, invalid settings, identity checks and no rerouting. Keep live registration unchanged.
 
 ## 4. Compare and qualify
 

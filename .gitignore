@@ -35,6 +35,7 @@
 !/docs/SECURITY_GATE.md
 !/docs/GATE_INVENTORY.md
 !/docs/GATE_MODEL_SMOKE.md
+!/docs/gate-config.example.json
 !/docs/GATE_REVIEW_RESEARCH.md
 !/docs/shared-model-review-research.md
 

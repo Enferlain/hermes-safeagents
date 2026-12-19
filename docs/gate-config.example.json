@@ -1,0 +1,10 @@
+{
+  "mode": "off",
+  "owners": [],
+  "deadline_s": 3,
+  "inference": {
+    "interface": "chat",
+    "port": 8080,
+    "model": "hermes-security"
+  }
+}
