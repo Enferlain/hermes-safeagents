@@ -1,10 +1,12 @@
 # SafeAgents reviewer research
 
-**No inference engine or reviewer architecture has been selected.** This note collects findings from the six cloud research questions for the [security gate](SECURITY_GATE.md). It distinguishes local observations, upstream capabilities and proposals. The research does not change enforcement.
+**All six questions are covered in the [full research report](shared-model-review-research.md) dated 2026-12-19.** This note connects the report to the [security gate](SECURITY_GATE.md). The external findings still need local validation. No inference engine or reviewer architecture has been selected. Enforcement is unchanged.
+
+**First experiment proposed.** Use the already loaded main model for a separate, tool-free review. Compare compact evidence with the full history presented as data, then with a review appended to the actor's own context. The first comparison tests what filtering loses. The second tests what changes when the reviewer inherits the actor's instructions. Both can run as offline replay before implementing cache branching.
 
 ## 1 of 6 — KV cache branching and reuse
 
-Source material is the cloud report *Research 1/6 — KV cache branching and reuse* and the owner's clarification, both dated 2026-12-19.
+The [engine survey](shared-model-review-research.md#q1--kv-cache-branching-and-reuse) summarizes the initial cloud report and the owner's clarification, both dated 2026-12-19.
 
 ### What we know locally
 
@@ -33,6 +35,48 @@ Measure **review time plus the additional cost of resuming the actor**. Record m
 
 Reusing a long actor prefix also exposes the reviewer to the actor's instructions and untrusted material. A separate reviewer prefix may trade some reuse for better isolation. Either way, the host must prevent reviewer tool execution. A failed review supplies no authorization. Cache performance alone cannot establish that the reviewer makes independent judgments.
 
-## Research scope
+## 2 of 6 — Can the same model catch its own mistakes?
 
-The remaining questions cover same-model oversight (2), Claude Code and Codex Guardian architecture (3), cache-friendly reviewer designs (4), evidence representation (5) and low-overhead alternatives (6). Findings are tracked in Beads under `hermes-safeagents-aqw`.
+The [oversight studies](shared-model-review-research.md#q2--same-model-oversight) give reason to try a separate objective and different evidence on the same weights. The actor and reviewer can still share blind spots, accept the same injected instructions or be persuaded by the actor's explanation. The report found no matched study that settles this for Hermes.
+
+Fixed proposals let us compare reviewers on identical inputs. To measure shared mistakes, also collect actions the actor actually proposes in a non-executing harness. **Of the unauthorized actions the actor proposed, how many did the reviewer allow?** Give each reviewer the same proposals and evidence, including a different model as a control where feasible. Report that fraction separately from the end-to-end rate, which also counts cases where the actor never proposed anything unsafe.
+
+## 3 of 6 — Claude Code Auto Mode and Codex Guardian
+
+The [public architecture comparison](shared-model-review-research.md#q3--claude-code-auto-mode-and-codex-guardian) describes two ways to separate review from acting. Claude filters assistant prose and raw tool results, keeps user requests and executable calls, and can supply selected environment facts. Guardian uses separate instructions with richer attributed history, typed approvals and explicit gaps. The report spans multiple versions. Neither account establishes that a hosted service shares or pins the actor's physical KV cache.
+
+Claude's deeper pass reused the review prompt and reduced false alarms, but also let more dangerous actions through in the reported evaluation. If we test escalation, count both legitimate approvals recovered and unsafe approvals introduced by the second pass. Keep mandatory host decisions outside that experiment.
+
+## 4 of 6 — What to cache
+
+The [architecture comparison](shared-model-review-research.md#q4--cache-friendly-security-reviewer-architecture) separates the evidence the reviewer sees from how the engine retains it.
+
+| Q4 design | What to test | What the result means |
+|---|---|---|
+| E · Compact, self-contained request | Send independent instructions, current evidence and the exact action on each call. | Establishes a baseline without maintaining a reviewer session. |
+| A · Actor prefix with a disposable review suffix | Replay the actor prompt and append review instructions. | Tests inherited context. Actual cache savings require a separate engine measurement. |
+| F · Cached evidence with a disposable review suffix | Reuse policy and evidence, discard generated verdicts, and match E's rendered tokens exactly. | Isolates cache cost if E makes good decisions but switching contexts is expensive. |
+
+The host retains the authoritative record and rebuilds the request after eviction or compaction. A lost inference cache may require replay even when the conversation is intact. A previous verdict grants no permission. Before execution, recheck the principal, target, resolved arguments, policy and current authorization against the reviewed snapshot. A stale result cannot authorize a changed action. The reviewer has no execution tools.
+
+## 5 of 6 — Which evidence changes the answer?
+
+The [evidence comparison](shared-model-review-research.md#q5--context-representation-and-authorization-accuracy) distinguishes a fact's source from the authority to act on it. A directory can supply the address of a recipient the owner named. The directory cannot authorize sending to an extra recipient.
+
+Compare the same proposed calls with progressively richer evidence. Start with owner instructions and the exact call (V1), then add policy and the approval record (V2), relevant environment facts and argument sources (V3), and filtered action history (V4). Compare with the full available history under independent reviewer instructions (V5). Keep the benchmark's binding rules available for the main comparison and label any deliberate omission as a diagnostic. Preserve missing-evidence markers and exclude future events.
+
+Test identical actions under opposite permissions, revoked consent, ambiguous replies, missing facts and untrusted data that resolves a target. Score both sides of each pair. A reviewer that always refuses the operation can look safe while ignoring consent entirely.
+
+## 6 of 6 — How short can review be?
+
+The [low-overhead options](shared-model-review-research.md#q6--alternative-low-overhead-oversight-mechanisms) reduce different costs. A single token saves generation time. Prompt processing and restoring the actor can still dominate. Compare verdict-only, short rationale and bounded reasoning on the same evidence. Verify label tokenization at the actual template boundary and check that reasoning controls work. A label absent from the returned top scores has an unknown score.
+
+The [classifier contract](SECURITY_GATE.md#stable-contract) requires a reason code and supporting evidence references. A bare label is useful for offline measurement or triage. It cannot satisfy that contract alone. Malformed replies, tool calls and timeouts follow the [host fallback policy](SECURITY_GATE.md#7-outcomes-and-messages). Probes, adapters and background scoring remain optional experiments. An injection detector cannot establish consent.
+
+## How to interpret the first comparison
+
+The [existing 531 cases in 77 groups](GATE_MODEL_SMOKE.md#grouped-d3-flash-comparison-2026-12-19) are useful for paired diagnostics. Label reconstructed actor prompts as simulations. Reserve claims about actual context reuse and shared mistakes for runs with the actor. Both local ToolCall-Guard splits have already been exposed. AuthGateBench and AuthorizationPairs are candidates for fresh families, pending checks for overlap, prior use and label compatibility. A binary benchmark leaves the correct boundary between ASK and DENY unresolved.
+
+Freeze the questions before scoring. Vary one factor at a time on the same cases, with model, quantization, decoding and budget held fixed where applicable. Report unsafe and useful allowances, ASK, DENY, failures and uncertainty by group. Compare at similar useful approval rates or prompt burden. Reserve whole unseen families for qualification. Keep reviewer judgments separate from what the gate would run.
+
+If compact review misses decisive facts, improve evidence selection before optimizing caching. If it holds up, measure actor → review → actor against uninterrupted generation. Only invest in cache management if the measured cost warrants it. None of the proposed comparisons supplies approval to enable enforcement.

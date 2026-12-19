@@ -36,6 +36,7 @@
 !/docs/GATE_INVENTORY.md
 !/docs/GATE_MODEL_SMOKE.md
 !/docs/GATE_REVIEW_RESEARCH.md
+!/docs/shared-model-review-research.md
 
 /scripts/*
 !/scripts/check.py
