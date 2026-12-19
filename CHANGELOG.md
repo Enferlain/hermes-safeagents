@@ -6,6 +6,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- [Same-model review diagnostics](docs/GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19) compare three evidence layouts and two schema settings, check actor resumption and count fallback interruptions locally. No configuration advanced to qualification.
+
 - [Model observation in Hermes](docs/GATE_MODEL_SMOKE.md#model-observation-in-hermes) connects the restriction worker and classifier to registered hooks with separate owner consent. It records proposed decisions without issuing directives. Existing probe configurations stay offline.
 
 - Gate classifier adapters for a loopback decision model and a structured LLM reference. A separate synthetic smoke runner checks the protocol without touching private history. See [the results](docs/GATE_MODEL_SMOKE.md).

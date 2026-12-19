@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Status on 2026-12-19.** Inventory and the code gate are complete. The gate ships off. Step 3 supports offline probes and separately enabled model observation with request-specific evidence and a bounded restriction worker. The [dedicated classifier comparisons](GATE_MODEL_SMOKE.md) produced no qualifying configuration. The next evaluation uses the same loaded model for acting and review. The installed observation plugin predates the gate. See §14 for rollout.
+**Status on 2026-12-19.** Inventory and the code gate are complete. The gate ships off. Step 3 supports offline probes and separately enabled model observation with request-specific evidence and a bounded restriction worker. The [dedicated classifier comparisons](GATE_MODEL_SMOKE.md) produced no qualifying configuration. The [same-model comparison](GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19) also found no candidate for enforcement. The installed observation plugin predates the gate. See §14 for rollout.
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 
@@ -402,7 +402,7 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
 2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook. `scripts/check.py --suite hermes` proves that Hermes enforces the gate's directives on its dispatch paths and the executor loop (most tests stub recognition; one runs it for real). It ships off; model questions use the model-unavailable fallbacks until step 3.
-3. **The model part.** Registered observe hooks exercise the collector, restriction worker and classifier under explicit opt-in (hermes-safeagents-2o9.8). Next compare contexts for the same loaded model under §6. Track in hermes-safeagents-2o9.3.
+3. **The model part.** Registered observe hooks exercise the collector, restriction worker and classifier under explicit opt-in (hermes-safeagents-2o9.8). The [context comparison](GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19) found unsafe allowances for all native layouts. No configuration advanced to qualification. Track in hermes-safeagents-2o9.3.
 4. **The pane.**
 5. **Switching on, with your yes.** Deploy first, then enforce.
    - The gate has a mode of off / observe / enforce for rollback; no observation period is required.

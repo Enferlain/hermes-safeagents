@@ -29,7 +29,8 @@ Evaluation and benchmark work lives separately in
   [Model observation](docs/GATE_MODEL_SMOKE.md#model-observation-in-hermes) requires separate owner consent.
   Both interfaces have registered-hook tests with synthetic loopback services. Enforcement still uses
   the code-only fallback when rules and allowances leave a call undecided.
-  See the [implementation plan](openspec/changes/gate-model/tasks.md).
+  The [same-model context comparison](docs/GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19)
+  found no configuration ready for enforcement. See the [implementation plan](openspec/changes/gate-model/tasks.md).
 
 ## Layout
 

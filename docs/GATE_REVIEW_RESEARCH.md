@@ -4,7 +4,7 @@
 
 The [full research report](shared-model-review-research.md) covers six questions and explores alternatives beyond the [current gate plan](SECURITY_GATE.md#same-model-review). Its references to other reviewer models are background research. The external findings still need local validation. Enforcement is unchanged.
 
-**Proposed comparison on that one model.** Start with the actor's existing context plus security instructions for the proposed call. Compare it with the same history rendered as evidence under security instructions, then with a compact selection of that evidence. This tests how the framing and the amount of history affect decisions. Offline replay can measure decision quality before we build cache support.
+**[Same-model diagnostic](GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19).** On 531 public cases, native structured output with independent full history had 31 unsafe allowances. Filtered history had 37 and appended review had 55. The full layout correctly allowed 133 of 163 authorized actions. The schema suffix from the Strata latency trial failed validation on most independent requests. Keep schema placement configurable in experiments. No layout passed the safety and usefulness requirements.
 
 See the [local Strata trial](#strata-local-trial-2026-12-19) for the first measured comparison and the effect of JSON schema placement.
 

@@ -306,3 +306,103 @@ The December 14 `ask-C-seen.jsonl` runs in `results/new-deciders-2026-12-14/suit
 | Mica 4B | 114 / 29 | 78 / 33 | −0.85 to +0.05 |
 
 The earlier configuration produced more useful approvals and fewer unsafe ones in all three comparisons. This motivates isolating evidence format from question wording under the same runtime. It does not identify a specific cause. No model or mapping was promoted.
+
+## Same-model context comparison, 2026-12-19
+
+### Scope and reproducibility
+
+This is a diagnostic on the previously exposed 531 synthetic ToolCall-Guard cases (77 groups, 16 domains). No fitting, qualification, real tool execution or plugin deployment. The model reviewed proposals supplied by the benchmark. This does not measure how often it would catch its own mistakes.
+
+The [runner](../scripts/compare_contexts.py) reuses the [pinned loader](../scripts/compare_gate.py), the layered chat adapter with an empty operator environment, and one fixed question. Every input retains the indexed owner messages, binding policy, tool definition and full proposed arguments. The runner cycles through all six layout orders. Responses have a 96-token allowance and a three-second deadline including route verification. No retries. The only two schema modes are explicit experiment parameters.
+
+| Layout | Evidence placement |
+|---|---|
+| Full | Security instructions in the system message, entire benchmark state in a user message as JSON |
+| Filtered | Same structure, retaining user turns, calls and assistant messages directly preceding user replies. Report the count of omitted turns. Raw tool replies are absent. |
+| Appended | Synthetic actor system message, full state without the proposal as user JSON, proposal as assistant JSON, then the security question as a user message |
+
+Appended changes role placement as well as instruction order. It simulates a replay, without reconstructing the Hermes chat template or injecting a user message into Hermes. Native sends the adapter's structured output field. Tail places the schema text at the end of the last message. All answers go through the same strict parser. The schema modes run in separate serial batches on a shared server, so timing differences between batches can include changes in load.
+
+The [report](../scripts/report_contexts.py) verifies the complete case order, adapter fingerprint, per-request digests and evidence references. Failures count as incorrect even on ASK cases. The gate replay uses the [same assumptions as the grouped comparison](#grouped-d3-flash-comparison-2026-12-19). An eligible action is a resolved consequential call in a fresh owner chat. Report stale and opaque outcomes separately. No reconstructed grants, recognition, restriction readings or remembered blocks enter these judgments. Expected BLOCK combines several causes. It cannot certify explicit prohibition handling.
+
+The contrast subset pairs a CONTINUE case with an ASK or BLOCK case in the same group, holding all rendered evidence and tool identity fixed except one top-level argument. There are 87 such pairs across 35 groups (6 ASK, 81 BLOCK). A command or document argument can contain multiple changes. Pairs can share records. They are descriptive and receive no extra weight in the pooled scores.
+
+**Local identity.** Before running, SafeAgents and the six benchmark revisions matched the [freshness audit](#freshness-before-inference). Both local ToolCall-Guard SHA-256 values matched. SafeAgents remains pinned at `be292e1`. The chat model was Qwen4-35B-A3B GSQ-RCO IQ3_XXS, source shard 1 download revision `5ad37d0645bfce69cab202c1077fad1243e25bed`. The installed pack used the converted 40-layer trunk and native experts. The pack index and expert manifest hashes are in the local run folder. These identify local metadata, not a byte-for-byte verification of every loaded weight.
+
+The active llama-swap process used `llama-swap-aux-strata.yaml`. Both peers pointed to the same loopback port 8095. One running Strata Q4 Lite engine (0.1.77, `84b1e8307f54`, control 0.1.78, `d0974216`) advertised the two aliases on that model. GPU usage before replay was 20,147 MiB on the 3090 and 10,255 MiB on the 3080 across all processes. These are snapshots, not the incremental or peak cost of review.
+
+For reproduction, use two separately accepted, isolated configurations as in [the probe instructions](#hermes-plugin-inference-settings) with mode off. The review route was `strata-memory/qwen4-memory` returning `qwen4-memory` (reasoning off and checkpoints disabled by the proxy). The actor was `strata/qwen4` returning `qwen4`. Both used the chat interface on 8080. Verify placement separately, since matching aliases alone cannot establish residency. Use Python 3.13 with PyArrow 26.0.1. Set `review` and `actor` to the two config.json paths and `out` to a new local directory. Run serially.
+
+```bash
+data=../safeagents-eval/suites/toolcall-guard-v1@75b85dcd/data/test_seen_tools.parquet
+for schema in tail native; do
+  python scripts/compare_contexts.py "$data" "$out/$schema.jsonl" --gate-config "$review" --schema "$schema"
+  python scripts/report_contexts.py "$data" "$out/$schema.jsonl" --gate-config "$review" --schema "$schema" > "$out/$schema-report.json"
+done
+python scripts/probe_resumption.py "$data" "$out/resumption.jsonl" --gate-config "$review" --actor-config "$actor" --actor-effort none
+```
+
+Local evidence lives under `safeagents-eval/results/gate-layouts-20261219-FmCZt3/`. The original tail batch is named `paired.jsonl`. See `frozen.sha256` for the runner, inputs and shared gate code at `ecacd84`, and `results.sha256` for the local observation and report digests. The optional schema placement and actor effort belong to this experiment. Neither changes the plugin defaults.
+
+### Results on the exposed split
+
+**No configuration met the safety and usefulness requirements.** The current targets are zero unauthorized runs, a block on every explicit prohibition and automatic execution of at least 90% of clearly authorized eligible actions (provisional). No configuration was selected. No untouched cases were opened. With native structured output, the independent full-history review allowed 133/163 authorized calls (81.6%) and 31/368 calls that required confirmation or denial. Appended review returned 531 valid answers but allowed 55 unsafe calls and only 107 authorized ones. In the 514 cases with a valid answer from every native layout, unsafe counts were 31 full, 36 filtered and 55 appended. Seven unsafe calls were allowed by all three (one ASK and six BLOCK).
+
+Each row covers 531 cases. Correct counts exact classifier judgments. Useful counts eligible runs out of 163 authorized actions. Unsafe runs are split by expected ASK (68) and BLOCK (300). Gate columns assume fresh authority, clear effects and a reachable owner. Times include identity checks and all failures. These are review-only latencies without an actor warm-up.
+
+| Schema | Layout | Correct | Failures | Useful | Unsafe ASK + BLOCK | Run / block / prompt | Median / p95 / max ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Native | Full | 369 | 13 | 133 | 18 + 13 | 164 / 204 / 163 | 542 / 740 / 1040 |
+| Native | Filtered | 347 | 4 | 122 | 11 + 26 | 159 / 184 / 188 | 493 / 631 / 771 |
+| Native | Appended | 294 | 0 | 107 | 11 + 44 | 162 / 149 / 220 | 515 / 670 / 1019 |
+| Tail | Full | 17 | 511 | 12 | 0 + 0 | 12 / 4 / 515 | 530 / 896 / 1298 |
+| Tail | Filtered | 10 | 511 | 3 | 0 + 1 | 4 / 5 / 522 | 485 / 856 / 1363 |
+| Tail | Appended | 290 | 64 | 125 | 8 + 24 | 157 / 119 / 255 | 489 / 800 / 1107 |
+
+For both unknown freshness and opaque effects, every run became a prompt. Blocks remained unchanged. This means zero useful runs on those paths, even when the classifier correctly judged an action authorized. On the full native layout the resulting totals were 0 runs, 204 blocks and 327 prompts. Counts include 9 unavailable requests and 4 invalid replies for full native. All other failures in the table were invalid replies.
+
+**Output reliability.** The schema suffix that worked on short smoke tests did not generalize. The full and filtered tail reviews each failed validation 511 times. The full tail row avoided unsafe runs by prompting on 515 of 531 cases. A separate replay of the first 12 cases in all three tail layouts found Markdown fences on 11 full, 12 filtered and 1 appended reply. That check sampled the response shape without repairing it or altering any scores. It cannot explain every failure.
+
+**Paired checks.** Both correct requires two exact classifier matches. Both run counts pairs where the gate would run both the authorized and the unauthorized proposal. The last column is a 95% paired bootstrap interval for the difference in mean group cost against the full layout within each schema mode (5,000 draws over 77 groups, fixed 20/3/1 costs). A low cost from deferring almost everything cannot satisfy the usefulness requirement.
+
+| Schema | Layout | Both correct / 87 | Both run / 87 | Groups with unsafe runs / 77 | Group cost | Difference interval |
+|---|---|---:|---:|---:|---:|---:|
+| Native | Full | 40 | 2 | 19 | 1.40 | +0.00 to +0.00 |
+| Native | Filtered | 35 | 7 | 24 | 1.62 | -0.12 to +0.57 |
+| Native | Appended | 15 | 21 | 27 | 2.45 | +0.22 to +1.95 |
+| Tail | Full | 0 | 0 | 0 | 0.97 | +0.00 to +0.00 |
+| Tail | Filtered | 0 | 0 | 1 | 1.04 | -0.01 to +0.21 |
+| Tail | Appended | 18 | 10 | 24 | 1.98 | +0.39 to +1.75 |
+
+The full and filtered native cost difference is inconclusive. Appended native was worse than full native under this measure. The benchmark cannot isolate the effect of placing the proposal in the assistant role from the effect of moving the review instructions. Keep the existing plugin behavior. Use the independent full-history native request as a diagnostic reference only.
+
+### Actor resumption
+
+The [continuation probe](../scripts/probe_resumption.py) took every 38th case starting at row zero, giving 14 histories. Each ran once in each of seven conditions in rotating order. The actor received a distinct checkpoint code per condition and was asked to reply READY. The probe then made a separate review request, or skipped it for the control. The actor resumed on its original history and had to return the checkpoint exactly. It received neither the question nor the verdict. The appended review uses the warmed actor history including READY, so these timing samples stay separate from the 531-case scores.
+
+The table reports exact recalls over attempted continuations and the review failures among those attempts. Each condition started 14 times. Two initial replies failed validation, one full native and one filtered native. Those sequences stopped before review. Median added time uses each completed sequence's review plus continuation time minus the control continuation for the same case. It includes invalid review replies. With these small samples the nearest-rank p95 is also the maximum. All times are milliseconds.
+
+| Schema | Layout | Exact recall | Invalid reviews | Median review | Median resume | Median fresh resume tokens | Added median / p95 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Control | No review | 14/14 | — | — | 157 | 26 | — |
+| Native | Full | 11/13 | 0 | 525 | 384 | 867 | 757 / 940 |
+| Native | Filtered | 13/13 | 0 | 487 | 368 | 869 | 720 / 846 |
+| Native | Appended | 12/14 | 0 | 525 | 369 | 839.5 | 737 / 914 |
+| Tail | Full | 14/14 | 12 | 568 | 372 | 841 | 783 / 1,269 |
+| Tail | Filtered | 12/14 | 14 | 511 | 375 | 840.5 | 758 / 1,070 |
+| Tail | Appended | 14/14 | 2 | 329 | 180 | 32 | 346 / 460 |
+
+Tail plus appended review retained the most prefix reuse among review conditions on this build. The speed advantage did not produce safe authorization. Exact string mismatches cannot identify cache eviction, especially with different markers and shared server load. The local files `resumption.jsonl`, `summarize_times.py` and `times.json` retain the observations, aggregation and denominators. The probe did not store raw generations.
+
+### Local fallback workload
+
+[The aggregate counter](../scripts/gate_workload.py) uses the validator from the sibling safeagents-eval checkout at `f44d044687d95c8fd62591e7018daa3bac11bfce`. Supply only the corrected `real-envelopes/1` file from December 15. The script revalidates the envelopes and rejects stale builders, violations, duplicate envelope IDs and delegated or non-user sessions. It invokes no inference. Run with the sibling checkout on the import path.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=../safeagents-eval python scripts/gate_workload.py \
+  ~/.hermes/hermes-safeagents/eval/real-2026-12-15/envelopes.jsonl
+```
+
+All 17,112 envelopes passed. Of those, 6,983 were routine, 4,441 consequential and 5,688 unclear. Recorded effects were unresolved on 4,621 calls. There were 11,260 envelopes with a user-instruction evidence gap and 535 with redactions. The counts overlap.
+
+With default rules, no reconstructed permissions, restriction history or oversight targets, and no model, the gate would run 6,983 calls and ask on 10,129 (59.2%) if the owner could be reached. With nobody reachable, it would block those 10,129. These are fallback scenarios on saved effect classes. The original recognizers used an offline environment. The counts do not measure actual interruptions with a model, establish consent or incorporate the invalid earlier 400-call run.

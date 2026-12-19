@@ -22,6 +22,6 @@
 
 ## 4. Compare and qualify
 
-- [ ] 4.1 Compare context layouts on the same loaded model with frozen questions and shared non-private cases. Record configuration identities, failures, actor resumption cost and classifier and gate metrics separately. Fit optional mappings only on tuning families. Measure local workload and interruptions on corrected envelopes as aggregates only.
+- [x] 4.1 Compare context layouts on the same loaded model with frozen questions and shared non-private cases. Record configuration identities, failures, actor resumption cost and classifier and gate metrics separately. Fit optional mappings only on tuning families. Measure local workload and interruptions on corrected envelopes as aggregates only.
 - [ ] 4.2 Compare configurations on selection data, confirm the usefulness target, then evaluate the frozen choice once on untouched families. Retain failures and report no selection if the bar is missed.
-- [ ] 4.3 Document results and limitations, update operator docs and allowlists, run strict OpenSpec validation, default checks and the installed Hermes suite, and obtain review. Archive only after owner acceptance. Deployment and enforcement remain separate step 5 decisions.
+- [x] 4.3 Document results and limitations, update operator docs and allowlists, run strict OpenSpec validation, default checks and the installed Hermes suite, and obtain review. Archive only after owner acceptance. Deployment and enforcement remain separate step 5 decisions.
