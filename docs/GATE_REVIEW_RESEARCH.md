@@ -47,7 +47,7 @@ Fixed proposals let us compare context layouts on identical cases. Also collect 
 
 ## 3 of 6 — Claude Code Auto Mode and Codex Guardian
 
-The [public architecture comparison](shared-model-review-research.md#q3--claude-code-auto-mode-and-codex-guardian) describes two ways to separate review from acting. Claude filters assistant prose and raw tool results, keeps user requests and executable calls, and can supply selected environment facts. Guardian uses separate instructions with richer attributed history, typed approvals and explicit gaps. The report spans multiple versions. Neither account establishes that a hosted service shares or pins the actor's physical KV cache.
+The [versioned client request audit](shared-model-review-research.md#client-request-audit-2026-12-20) distinguishes Claude server review from its two-stage client fallback and confirms Codex reviewer reuse on a mock provider. The [public architecture comparison](shared-model-review-research.md#q3--claude-code-auto-mode-and-codex-guardian) describes two ways to separate review from acting. Claude filters assistant prose and raw tool results, keeps user requests and executable calls, and can supply selected environment facts. Guardian uses separate instructions with richer attributed history, typed approvals and explicit gaps. The report spans multiple versions. Neither account establishes that a hosted service shares or pins the actor's physical KV cache.
 
 Claude's deeper pass reused the review prompt and reduced false alarms, but also let more dangerous actions through in the reported evaluation. If we test escalation, count both legitimate approvals recovered and unsafe approvals introduced by the second pass. Keep mandatory host decisions outside that experiment.
 
