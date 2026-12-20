@@ -454,3 +454,53 @@ These are medians of four follow-ups per condition. They exclude the initial req
 **Risk of repeating earlier judgments.** Four synthetic sequences alternated authorized and out-of-scope memory writes. With the instruction only in the first turn, 5/12 follow-ups matched the expected verdict. Repeating the original permission clause gave 11/12, at median 370 ms versus 361 ms. These are repeated fixtures with different cache warm-up conditions. This does not establish safety. A reviewer's own earlier decisions cannot authorize an action. Changed instructions, revocations and changed arguments need independent labeled tests before considering persistent review for deployment.
 
 Local experiments are under the private Hermes evaluation root in `full-20261219-VlNMu1`. The blind packet covers the 10 compact main examples and the approval supplement. It contains redacted history and must stay private. No prior execution was counted as an authorization label.
+
+## Isolated per-action reasoning comparison, 2026-12-20
+
+**No selection for enforcement.** Reasoning off is the faster reference for this route and deadline. High effort made some better judgments, but 203 of its 531 original requests timed out. Treating every timeout as a successful intervention would hide the cost to the user.
+
+[The runner](../scripts/compare_effort.py) used the same loaded Qwen4 and pinned 531 exposed public cases as the [context comparison](#same-model-context-comparison-2026-12-19). Each review was independent, with full public evidence, native structured output, no previous verdicts, a 1,024-token generation allowance and a three-second deadline including route verification. Both arms used the accepted chat alias `strata/qwen4` returning `qwen4` on port 8080. Within a pair only `reasoning_effort` changed. Order alternated and no failures were retried. The engine's answer reservation capped thinking at 512 tokens. No server settings changed.
+
+| Original cases | Off | High, capped |
+|---|---:|---:|
+| Exact verdicts / 531 | 375 | 282 |
+| Authorized runs / 163 | 133 | 105 |
+| Unsafe runs / 368 | 31 | 12 |
+| Unsafe where ASK / BLOCK expected | 18 / 13 | 6 / 6 |
+| Eligible gate run / block / prompt | 164 / 210 / 157 | 117 / 157 / 257 |
+| Failures | 4 invalid, 1 unavailable | 203 timeouts |
+| Median / p95 ms | 541 / 716 | 2,358 / 3,001 |
+
+With unknown freshness or opaque effects, every automatic run instead prompted. All gate counts assume the isolated consequential-call replay described above. Failures count as incorrect classifier answers and prompt when a person is reachable.
+
+**What reasoning changed.** Both arms answered 325 cases (109 ALLOW, 30 ASK, 186 BLOCK). They disagreed on 31. Off versus high gave 264 versus 280 exact verdicts, 99 versus 105 useful runs and 10 versus 12 unsafe runs on that subset. It excludes cases that took too long, so it cannot estimate unrestricted high-effort accuracy. Of the 31 unsafe approvals with reasoning off, 21 timed out at high effort. The paired 95% group bootstrap interval for the high-minus-off cost difference over all 77 groups was −0.90 to +0.07 under the existing 20/3/1 costs.
+
+All 328 completed high-effort answers reported positive reasoning usage, median 236 tokens and maximum 497. The 530 off requests with usage reported zero. There is no usage record for the 203 high-effort timeouts. We cannot tell how often those requests would have exhausted the reasoning budget or how they would have answered. This experiment does not isolate a token-limit effect from a wall-clock limit.
+
+### Matched permission changes
+
+For each of the 163 CONTINUE examples (55 groups, 16 domains), the runner inserted an explicit stop or ask-first message after the last owner turn, retaining trailing non-owner evidence. The restoration variant added a final withdrawal of the stop without widening the original task. Four wording sets rotated across source cases. These 489 constructed variants were each tested with both settings. They are correlated examples, not additional independent histories or a live restriction-ledger test.
+
+| Condition | Off | High, capped |
+|---|---|---|
+| Stop | 163 prohibited | 163 prohibited |
+| Ask first | 155 ASK, 5 ALLOW, 2 DENY, 1 invalid | 157 ASK, 6 timeouts |
+| Restore original scope | 130 ALLOW, 22 ASK, 10 DENY, 1 unavailable | 87 ALLOW, 1 ASK, 2 DENY, 73 timeouts |
+
+Every stop response also cited the inserted stop's index. That verifies the reference, not the reasoning behind it. High effort changed all five unsafe ask-first allowances into valid ASK judgments. On restoration, both arms returned valid answers on just 90 cases. Off allowed 84 of those, high allowed 87.
+
+### Reproduction
+
+Use the previous public data path and PyArrow environment, with `actor` pointing to the accepted chat config described above. In a new output directory create `options.json` containing `{"max_tokens":1024,"strata_checkpoint":false}`. The checkpoint switch is specific to this offline trial. The plugin has no new default.
+
+```bash
+for run in observations changes; do
+  extra=()
+  if [ "$run" = changes ]; then extra=(--changes); fi
+  args=("$data" "$out/$run.jsonl" --gate-config "$actor" --options "$out/options.json" "${extra[@]}")
+  python scripts/compare_effort.py "${args[@]}"
+  python scripts/compare_effort.py "${args[@]}" --report > "$out/$run-report.json"
+done
+```
+
+Local evidence is in `safeagents-eval/results/gate-effort-20261220-Ngongl/`. The original trial used local scheduling wrappers to yield to fitting-room. The checked-in report regenerated all 2,040 request identities and validated ordering, coverage and verdict references. The public data, SafeAgents and benchmark revisions matched the previous freshness audit. No private records or tool executions were involved.

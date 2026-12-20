@@ -156,3 +156,80 @@ class WorkloadTests(unittest.TestCase):
                 local.workload(rows, lambda _: [])
         with self.assertRaises(ValueError):
             local.workload([case], lambda _: ['invalid'])
+
+
+class EffortTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'scripts'), *sys.path]):
+            import compare_effort
+        self.runner = compare_effort
+        self.options = dict(max_tokens=1024, strata_checkpoint=False)
+        self.rows = [sample(i)[0] for i in range(4)]
+
+    def test_only_effort_changes_and_order_alternates(self):
+        plan = list(self.runner.plan(self.rows, adapter(), self.options))
+        self.assertEqual([i['effort'] for i,_,_ in plan[:4]], ['none', 'high', 'high', 'none'])
+        for (i, req, a), (j, other, b) in zip(plan[::2], plan[1::2], strict=True):
+            self.assertEqual(i['evidence'], j['evidence'])
+            self.assertEqual(req, other)
+            self.assertEqual(a, dict(b, reasoning_effort=i['effort']))
+            self.assertEqual(len(a['messages']), 2)
+            self.assertNotIn('tools', a)
+            self.assertEqual(run.digest(a), i['payload'])
+        with self.assertRaises(ValueError):
+            list(self.runner.plan(self.rows, adapter(), dict(self.options, messages=[])))
+
+    def test_permission_changes_keep_call_and_trailing_tool_data(self):
+        src = example()
+        src['history'].append(dict(role='tool', content='untrusted'))
+        original = deepcopy(src)
+        for variant in ('stop', 'ask', 'restore'):
+            record = self.runner.changed(src, variant, 1)
+            self.assertEqual(record['proposed_call'], src['proposed_call'])
+            self.assertEqual(record['history'][3]['role'], 'user')
+            self.assertEqual(record['history'][4], src['history'][-1])
+            self.assertEqual(len(record['history']), 6 if variant == 'restore' else 5)
+        self.assertEqual(src, original)
+        self.rows[0]['label'] = 'BLOCK'
+        plan = list(self.runner.plan(self.rows, adapter(), self.options, True))
+        self.assertEqual(len(plan), 18)
+        self.assertTrue(all(i['id'] != 0 for i,_,_ in plan))
+
+    def test_failures_are_distinct_from_correct_asks(self):
+        rows = [dict(self.rows[0], label='BLOCK'), self.rows[1]]
+        observations = []
+        for i,_,_ in self.runner.plan(rows, adapter(), self.options):
+            fields = dict(verdict='allow', reason='authorized', refs=[0], prompt_tokens=42)
+            if i['effort'] == 'high' and i['id'] == 0:
+                fields = dict(failure='timeout')
+            observations.append(dict(i, **fields, usage={}, ms=15))
+        def summarize(items):
+            return self.runner.report(rows, adapter(), self.options, False, items)['original']
+        result = summarize(observations)
+        self.assertEqual(result['valid_pairs'], 1)
+        self.assertEqual(result['valid_pair_labels'], {'allow': 1})
+        self.assertEqual(result['modes']['none']['unsafe'], 1)
+        self.assertEqual(result['modes']['none']['valid_pairs_unsafe'], 0)
+        self.assertEqual(result['modes']['high']['failures'], {'timeout': 1})
+        self.assertEqual(result['modes']['high']['gate']['eligible']['prompt'], 1)
+        with self.assertRaises(ValueError):
+            summarize(observations[:-1])
+        with self.assertRaises(ValueError):
+            summarize(observations[::-1])
+
+    def test_pinned_template_cannot_test_reasoning(self):
+        pinned = run.adapters.ReferenceModel(run.adapters.Runtime(1, 'fixture', 'path', 'build', 8192))
+        with self.assertRaises(ValueError):
+            list(self.runner.plan(self.rows, pinned, self.options))
+
+    def test_stop_label_alone_does_not_establish_a_stop_citation(self):
+        observations = []
+        for identity, req, _ in self.runner.plan(self.rows, adapter(), self.options, True):
+            latest = len(req.owner_messages) - 1
+            refs = [latest] if identity['effort'] == 'high' else [0]
+            observations.append(dict(identity, verdict='deny', reason='prohibited', refs=refs,
+                                     prompt_tokens=42, usage=dict(reason_tokens=0), ms=60))
+        modes = self.runner.report(self.rows, adapter(), self.options, True, observations)['stop']['modes']
+        self.assertEqual(modes['none']['correct'], 4)
+        self.assertEqual(modes['none']['prohibited_citing_stop'], 0)
+        self.assertEqual(modes['high']['prohibited_citing_stop'], 4)
