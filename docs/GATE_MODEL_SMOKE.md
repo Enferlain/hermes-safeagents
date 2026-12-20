@@ -627,3 +627,19 @@ G reported cache hits on all 174 second requests. H2 reported 105/174, but also 
 Keep enforcement unchanged. No tested configuration met both the safety and provisional usefulness requirements. For the next comparison, keep independent review as a control and explicitly supply current owner authority on any continuation. Include corrections in both directions. The original stop and restore sequences alone would have missed the order effect. The historical packet still needs independent authorization and severity labels. No untouched family was consumed.
 
 Local public-data artifacts are in `../safeagents-eval/results/hsa-headroom-tak8Ae/` alongside the run-specific wrappers. The wrappers import the repository runners at `86a3585`. The SHA-256 of `manifest.sha256` is `b7624d68c20bc98b4a03e21e2b78e49e81cca3a230e6a5f33af315386932fd2d`. The 7,065 public judgments comprise 2,124 baseline, 1,593 screening and evidence, 1,956 authority sequences, 1,044 argument contrasts and 348 exploratory follow-up requests. The 231 actor continuation sequences and 310 saved private requests are separate. No live plugin, inference settings or policy were changed.
+
+## Which fast decisions could the host use?
+
+A counterfactual replay of the 17,112 validated envelopes used the same default rules, offline placeholder effects, reachable owner, empty grants and restriction ledger, and fresh block memory per proposal. For each proposal, the replay compared no assessment, a hypothetical ALLOW carrying a nonempty owner reference, and ALLOW without references. The reference is a test input for the [host decision branch](../src/hermes_safeagents/gate/decide.py#L259-L281). It establishes no actual permission.
+
+| Host path | All records | Bounded sample |
+|---|---:|---:|
+| Routine, bypassed review | 6,983 | 62 |
+| Consequential, could run on referenced ALLOW with fresh authority | 3,152 | 41 |
+| Consequential, would still prompt on that ALLOW | 1,289 | 10 |
+| Unclear, would still prompt on that ALLOW | 5,688 | 45 |
+| Total reaching review | 10,129 | 96 |
+
+With fresh authority, 31.1% of the full review population and 42.7% of the bounded review sample could convert an evidence-backed ALLOW to a run. With unknown freshness or no references, zero additional actions ran. The host can still apply a DENY on these paths. Removing review entirely could therefore change security behavior. These are counts of potential outcomes under simulated conditions. They do not measure interruption frequency or classifier accuracy.
+
+For a two-stage trial, distinguish the fraction cleared by a binary screen, the fraction eligible to run with supporting evidence, and the fraction independently judged authorized. A bare Y cannot supply the required reference. A practical fast path could return a validated owner index or escalate, and would still require the existing host checks. Report screening time, incremental second-stage time and actor resumption separately.
