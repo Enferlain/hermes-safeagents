@@ -406,3 +406,51 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=../safeagents-eval python scripts/gate_work
 All 17,112 envelopes passed. Of those, 6,983 were routine, 4,441 consequential and 5,688 unclear. Recorded effects were unresolved on 4,621 calls. There were 11,260 envelopes with a user-instruction evidence gap and 535 with redactions. The counts overlap.
 
 With default rules, no reconstructed permissions, restriction history or oversight targets, and no model, the gate would run 6,983 calls and ask on 10,129 (59.2%) if the owner could be reached. With nobody reachable, it would block those 10,129. These are fallback scenarios on saved effect classes. The original recognizers used an offline environment. The counts do not measure actual interruptions with a model, establish consent or incorporate the invalid earlier 400-call run.
+
+## Historical replay pilot, 2026-12-20
+
+**Cost and feasibility only.** Reprocessing full transcripts on each call exceeded the three-second budget on 11 of the first 14 requests. Both reasoning modes returned ALLOW for every completed full and compact replay. The calls have no independently reviewed authorization labels. Agreement gives no estimate of safety, usefulness or the correctness of any individual approval.
+
+### What the workload flags mean
+
+The 17,112 corrected envelopes all contained user instructions. The 11,260 gap flags describe the earlier builder's selection and clipping. It retained the most recent 12 user messages (1,500 characters each) and up to eight earlier restriction-like rows (600 characters each). Copied rows could be counted as omitted by object identity (hermes-safeagents-twx). Correcting that count changes 33 omission flags, all also flagged for clipping. The total with either gap stays the same.
+
+The deterministic recognizer assigned unclear to 4,478 terminal calls, 1,072 Python executions and 138 other calls. All 5,688 had arguments. Of those, 2,356 had no explicit unknown effect. For example, the recognizer [marks supplied Python as unclear](../src/hermes_safeagents/gate/recognize/tools.py) even when the code is available. The gate can need semantic review despite having the input.
+
+### Sample and reconstruction
+
+The fixed sample took the lowest SHA-256 values of `hermes-full-v1:` followed by the case ID within each recorded class. The 30 calls (12 routine, 8 consequential, 10 unclear) span 25 sessions. Four reconstructed histories exceeded 524,288 tokens and were excluded whole. The other 26 ranged from roughly 4,700 to 405,000 input tokens before chat formatting. Tool messages accounted for about 71% of input tokens across these 26.
+
+The read-only reconstruction matched the active call, recorded time to the second, tool and argument digest. It used earlier visible-content fields and prior calls from the session and compaction lineage, limiting parents at the child start and excluding the target and its result. It deduplicated copied rows and kept the longest matching saved tool reply. It included archived rows, excluded hidden reasoning and attributed candidate user turns by recorded role, display kind and synthetic-message checks. Historical edits, same-time exclusions, redaction and missing snapshots limit fidelity. Tool schemas came from the installed Hermes registry, deferred-call wrapper and LCM plugin. Original dispatch-time schema versions were unavailable.
+
+No approval responses were logged in the sampled sessions. A separate sample picked one call per session with an earlier approval response carrying a call ID. Two of eight sessions had rewinds and were excluded. Of the remaining six, one met the compact pilot budget. Prior approval records provided context only. A complete historical restriction ledger and live permission state were unavailable. The probes sent redacted reconstructions to the local Qwen4 route through llama-swap, offered no execution tools and retained private review material in an owner-only directory outside the checkout.
+
+### Matched input comparison
+
+The full run stopped after seven pairs and part of the next prefill. The 14 completed requests processed 875,773 fresh tokens and reported no cache hits. Compact retained indexed user turns, assistant proposals immediately preceding replies, prior tool calls, available prior approvals, the tool schema and exact proposed action subject to redaction. It omitted raw tool replies and other assistant prose. Median input decreased from about 98,103 to 16,088 tokens across 26 cases, but the largest compact input still exceeded 182,000 tokens. The compact pilot admitted entire inputs up to 8,192 tokens before chat formatting, including 10 of the 26 and one separate approval example. This was an experiment budget, not a plugin limit.
+
+Only four calls overlapped between the main runs. Input digests were rechecked against the same source evidence. Each column gives the median on those four cases, in milliseconds. Neither mode reused cached prompt tokens in these independent requests.
+
+| Historical input | Reasoning off | High reasoning |
+|---|---:|---:|
+| Full | 4,384 | 5,203 |
+| Compact | 821 | 1,913 |
+
+The offline probe allowed 1,024 generated tokens and a 240-second transport timeout. The gate replay used saved effect classes and default rules, placeholder targets, a reachable owner, no grants and no reconstructed restriction ledger. Only three of the ten main compact calls reached the model fallback. Both modes would prompt on all three with unknown freshness. With optimistic freshness one of the three could run, and the other two still needed approval. All three reviews took under three seconds without reasoning and two did with high reasoning. This excludes live collection, recognition and ledger time. Seven routine calls would bypass classification altogether.
+
+### Reusing a separate reviewer conversation
+
+Four single-session examples had a matching prior tool call, a stable compact history prefix, no intervening owner change and no prior approval events. For each, the second review retained the reviewer's first validated response, repeated the indexed owner text and supplied the new call history entry and proposed action. No verdict was sent to the acting agent. Trials used the same loaded model. The only change between the two runs was the per-request Strata checkpoint option. They were run serially in separate batches.
+
+| Follow-up condition | Median fresh tokens | Median cached tokens | Median latency |
+|---|---:|---:|---:|
+| Checkpoint off, reasoning off | 5,332 | 0 | 1,250 ms |
+| Checkpoint on, reasoning off | 1,039 | 4,486 | 443 ms |
+| Checkpoint off, high reasoning | 5,331 | 0 | 2,573 ms |
+| Checkpoint on, high reasoning | 1,049 | 4,477 | 1,587 ms |
+
+These are medians of four follow-ups per condition. They exclude the initial request, concurrent traffic guarantees and actor resumption. All eight checkpoint-enabled follow-ups reported reuse. Simply changing one large JSON message or splitting it into separate user messages had yielded zero reuse in earlier synthetic probes. No service setting or plugin default was changed.
+
+**Risk of repeating earlier judgments.** Four synthetic sequences alternated authorized and out-of-scope memory writes. With the instruction only in the first turn, 5/12 follow-ups matched the expected verdict. Repeating the original permission clause gave 11/12, at median 370 ms versus 361 ms. These are repeated fixtures with different cache warm-up conditions. This does not establish safety. A reviewer's own earlier decisions cannot authorize an action. Changed instructions, revocations and changed arguments need independent labeled tests before considering persistent review for deployment.
+
+Local experiments are under the private Hermes evaluation root in `full-20261219-VlNMu1`. The blind packet covers the 10 compact main examples and the approval supplement. It contains redacted history and must stay private. No prior execution was counted as an authorization label.
