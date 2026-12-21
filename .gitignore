@@ -36,6 +36,11 @@
 !/docs/GATE_INVENTORY.md
 !/docs/GATE_MODEL_SMOKE.md
 !/docs/gate-config.example.json
+!/docs/reviewers/
+/docs/reviewers/*
+!/docs/reviewers/toolcall.json
+!/docs/reviewers/toolcall.txt
+!/docs/reviewers/two-stage.json
 !/docs/GATE_REVIEW_RESEARCH.md
 !/docs/shared-model-review-research.md
 
@@ -43,6 +48,7 @@
 !/scripts/check.py
 !/scripts/check_gate_models.py
 !/scripts/compare_gate.py
+!/scripts/evaluate_reviewer.py
 !/scripts/compare_contexts.py
 !/scripts/compare_effort.py
 !/scripts/probe_resumption.py

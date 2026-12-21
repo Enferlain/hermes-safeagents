@@ -1,0 +1,12 @@
+{
+  "evidence": {"format": "original"},
+  "reviewer": {
+    "stages": [
+      {
+        "instructions_file": "toolcall.txt",
+        "format": "label",
+        "mapping": {"CONTINUE": "allow", "ASK": "ask", "BLOCK": "deny"}
+      }
+    ]
+  }
+}

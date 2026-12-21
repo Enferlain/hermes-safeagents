@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .classifier import MIN_SECONDS
+
 
 def _valid_name(name):
     return type(name) is str and bool(name) and name == name.strip() and name.isprintable()
@@ -80,6 +82,8 @@ def parse(value) -> tuple[str, ChatRoute]:
     if not isinstance(value, dict):
         raise ValueError('expected inference settings')
     keys = {'interface', 'port', 'model'}
+    if 'generation' in value:
+        keys.add('generation')
     if value.keys() == keys and value['interface'] == 'chat':
         return 'chat', ChatRoute(value['port'], value['model'])
     if value.keys() == keys | {'response_model'} and value['interface'] == 'chat':
@@ -89,3 +93,52 @@ def parse(value) -> tuple[str, ChatRoute]:
         if isinstance(pin, dict) and pin.keys() == {'model_path', 'build', 'context'}:
             return value['interface'], Runtime(value['port'], value['model'], **pin)
     raise ValueError('invalid inference settings')
+
+
+MAX_TOKENS = 65536
+
+
+@dataclass(frozen=True)
+class Generation:
+    """Optional request settings independent of the classifier's vocabulary."""
+    timeout_s: float | None = None
+    options: tuple = ()
+    stages: tuple = ()
+
+    def for_stage(self, index):
+        opts = dict(self.options)
+        if self.stages:
+            opts.update(self.stages[index])
+        return opts
+
+
+def _options(value, pinned):
+    if type(value) is not dict or value.keys() - {'max_tokens', 'temperature', 'top_p', 'reasoning_effort'}:
+        raise ValueError('invalid chat generation options')
+    if 'max_tokens' in value and (type(value['max_tokens']) is not int or not 1 <= value['max_tokens'] <= MAX_TOKENS):
+        raise ValueError('invalid max_tokens')
+    for key, upper in [('temperature', 2), ('top_p', 1)]:
+        if key in value and (type(value[key]) not in (int, float) or not 0 <= value[key] <= upper):
+            raise ValueError('invalid sampling option')
+    if 'reasoning_effort' in value:
+        effort = value['reasoning_effort']
+        if pinned or not _valid_name(effort) or len(effort) > 64:
+            raise ValueError('invalid reasoning effort or pinned chat template')
+    return tuple(sorted(value.items()))
+
+
+def generation(value, count):
+    options = value.get('generation', {})
+    if type(options) is not dict:
+        raise ValueError('expected generation settings')
+    options = dict(options)
+    timeout = options.pop('timeout_s', None)
+    if 'timeout_s' in value.get('generation', {}) and (type(timeout) not in (int, float) or not MIN_SECONDS < timeout <= 600):
+        raise ValueError('invalid inference timeout')
+    stages = options.pop('stages', [])
+    if type(stages) is not list or (stages and len(stages) != count):
+        raise ValueError('expected one generation override per reviewer stage')
+    if value['interface'] != 'chat' and (options or stages):
+        raise ValueError('native decision does not accept chat options')
+    pin = 'llama_cpp' in value
+    return Generation(timeout, _options(options, pin), tuple(_options(s, pin) for s in stages))

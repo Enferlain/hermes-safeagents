@@ -423,7 +423,7 @@ def _observe_model(gate, snapshot):
     try:
         model = adapters.configured(snapshot, permitted=permitted)
     except ValueError:
-        LOG.warning('Model observation disabled: invalid inference settings')
+        LOG.warning('Model observation disabled: invalid inference, evidence or reviewer settings')
         return
     worker = ledger.Worker(adapters.RestrictionReader(model), closed=closed)
     weakref.finalize(gate.collector, worker.close)

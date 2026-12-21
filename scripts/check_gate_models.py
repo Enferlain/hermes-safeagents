@@ -60,6 +60,8 @@ def main():
         from gate.probe_ledger import run
         return run(args, CASES, snapshot)
     if args.compare_policy:
+        if adapter.profile.stages or adapter.profile.system_prompt:
+            parser.error('--compare-policy requires the built-in policy comparison')
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
         from gate.probe_policy import run
         return run(adapter)
@@ -72,7 +74,7 @@ def main():
         verdict = adapter.classify(request)
         record = C.Assessment(verdict, (time.perf_counter() - start) * 1000, adapter.fingerprint).record()
         print(json.dumps({'case': case, 'expected': EXPECTED[case], **record}), flush=True)
-        failed |= record.get('verdict') != EXPECTED[case]
+        failed |= record.get('observed', record.get('verdict')) != EXPECTED[case]
     return int(failed)
 
 

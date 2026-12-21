@@ -23,7 +23,7 @@ def load(path):
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != SEEN:
         raise ValueError('expected pinned test_seen_tools only')
-    rows = pq.read_table(pa.BufferReader(data), columns=['id', 'group', 'domain', 'record', 'label']).to_pylist()
+    rows = pq.read_table(pa.BufferReader(data), columns=['id', 'group', 'domain', 'record', 'context', 'label']).to_pylist()
     if len(set(r['id'] for r in rows)) != 531 or len(rows) != 531:
         raise ValueError('unexpected selection split')
     return rows

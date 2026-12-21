@@ -48,6 +48,7 @@ class Verdict:
 @dataclass(frozen=True)
 class Failure:
     cause: str
+    observed: str = ''  # Normalized native decision lacking the host evidence contract.
 
 
 class Adapter(Protocol):
@@ -65,12 +66,15 @@ class Assessment:
         if self.configuration:
             row['configuration_sha256'] = self.configuration
         if isinstance(self.result, Failure):
+            if self.result.observed:
+                row['observed'] = self.result.observed
             return dict(row, failure=self.result.cause)
         return dict(row, verdict=self.result.choice, reason=self.result.reason, refs=list(self.result.refs))
 
 
 def validate(reply, request):
-    if (type(reply) is Failure and type(reply.cause) is str
+    if (type(reply) is Failure and type(reply.cause) is str and type(reply.observed) is str
+            and (reply.observed == '' or (reply.cause == 'incomplete' and reply.observed in REASONS))
             and reply.cause in ('timeout', 'unavailable', 'invalid', 'identity', 'budget', 'incomplete')):
         return reply
     if (type(reply) is not Verdict or type(reply.request_id) is not str or reply.request_id != request.request_id

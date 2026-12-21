@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import inference
+from . import reviewer
 from .facts import ALWAYS_ASK_OPERATIONS
 
 DEFAULT_ROOT = Path.home() / '.hermes' / 'hermes-safeagents' / 'gate'
@@ -355,8 +355,8 @@ class GateState:
             observe_model = value.get('observe_model', False)
             if type(observe_model) is not bool:
                 raise ValueError('observe_model must be a boolean')
-            if observe_model or 'inference' in value:
-                inference.parse(value.get('inference'))
+            if observe_model or value.keys() & {'inference', 'reviewer', 'evidence'}:
+                reviewer.settings(value)
         data = _encode(kind, value)
         key = self._key(create=True)
         sha = _sha(data)
@@ -428,7 +428,8 @@ class GateState:
             for kind, name in FILES.items():
                 raw = self._read_file(name)
                 value = copy.deepcopy(DEFAULTS[kind]) if raw is None else _decode(kind, raw)
-                if kind == 'config' and isinstance(value, dict) and 'inference' in value and not _valid(kind, value):
+                if (kind == 'config' and isinstance(value, dict) and value.keys() & {'inference', 'reviewer', 'evidence'}
+                        and not _valid(kind, value)):
                     raise ValueError('invalid config.json, fix before initializing')
                 self._write_kind(kind, value if _valid(kind, value) else copy.deepcopy(DEFAULTS[kind]))
             self._cache_key = None

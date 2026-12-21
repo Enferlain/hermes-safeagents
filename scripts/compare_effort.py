@@ -9,6 +9,7 @@ import time
 from compare_contexts import C, LABELS, adapters, configured, digest, encode, load, payload, render
 from report_contexts import checked, contrasts, score, summarize
 from compare_gate import SEEN
+from hermes_safeagents.gate.inference import MAX_TOKENS
 
 # The label selects the source subset offline. No label, template ID or outcome enters the model input.
 CHANGES = (
@@ -42,7 +43,9 @@ def changed(record, variant, template):
 def plan(rows, model, options, changes=False):
     if isinstance(model.runtime, adapters.Runtime):
         raise ValueError('pinned chat template disables thinking, use a reasoning-capable chat route')
-    if (options.get('max_tokens') != 1024 or type(options['max_tokens']) is not int
+    if (not isinstance(options, dict)
+            or ('max_tokens' in options and (type(options['max_tokens']) is not int
+                                            or not 1 <= options['max_tokens'] <= MAX_TOKENS))
             or set(options) - {'max_tokens', 'strata_checkpoint'}
             or options.get('strata_checkpoint', False) is not False):
         raise ValueError('unsupported experiment settings')

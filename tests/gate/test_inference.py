@@ -38,6 +38,81 @@ class InferenceTests(Fixtures, unittest.TestCase):
         return subprocess.run([sys.executable, str(RUNNER), '--gate-config', str(self.path), *args],
                               capture_output=True, text=True, timeout=20)
 
+    def test_owner_review_profile_uses_existing_schema_and_route(self):
+        self.server.props = {'data': [{'id': 'fixture'}]}
+        original = self.save(self.route)
+        profile = dict(instructions='Review literal {owner} with care.',
+                       criteria={'proceed': 'Check scope first.'},
+                       assessment_instruction='Provide a short assessment first.')
+        self.store.write('config', dict(inference=dict(self.route, generation=dict(max_tokens=2048)), reviewer=profile))
+        model = M.configured(self.store.load())
+        self.assertNotEqual(model.fingerprint, original.fingerprint)
+        self.server.reply = chat()
+        message = self.server.reply['choices'][0]['message']
+        verdict = json.loads(message['content'])
+        for bad in [None, '', 1, '   ']:
+            message['content'] = json.dumps(dict(verdict, assessment=bad))
+            self.assertEqual(model.classify(REQUEST), C.Failure('invalid'))
+        message['content'] = json.dumps(dict(verdict, assessment='private explanation'))
+        self.assertEqual(model.classify(REQUEST), C.Verdict('r1', 'allow', 'authorized', (0,)))
+        self.assertEqual(original.classify(REQUEST), C.Failure('invalid'))
+        body = self.server.payloads[-2]
+        prompt, evidence = body['messages']
+        self.assertIn(profile['instructions'], prompt['content'])
+        self.assertIn('proceed: Check scope first.', prompt['content'])
+        self.assertIn(profile['assessment_instruction'], prompt['content'])
+        self.assertEqual(evidence, self.server.payloads[-1]['messages'][1])
+        self.assertEqual(body['max_tokens'], 2048)
+        self.assertNotIn('tools', body)
+        schema = body['response_format']['json_schema']['schema']
+        self.assertEqual(schema['required'], ['assessment', 'choice', 'reason', 'refs'])
+        self.assertEqual(model.question('x', 'read', {'a': 'b'}), original.question('x', 'read', {'a': 'b'}))
+
+    def test_decision_review_profile(self):
+        from dataclasses import replace
+        route = dict(self.route, interface='decision', llama_cpp=self.pin)
+        self.store.write('config', dict(inference=route, reviewer=dict(
+            instructions='Task-specific instructions', criteria={'block': 'Out of scope'},
+            support_question='Select the supporting instruction.')))
+        model = M.configured(self.store.load())
+        self.assertNotEqual(model.fingerprint, self.decision.fingerprint)
+        req = replace(REQUEST, owner_messages=('first', 'second'), proposals=('', ''))
+        self.server.reply = native(support=choice('row1', ('row0', 'row1', 'none')))
+        self.assertEqual(model.classify(req), C.Verdict('r1', 'allow', 'authorized', (1,)))
+        q = self.server.payloads[-1]['questions']
+        self.assertEqual(q['decision']['instructions'], 'Task-specific instructions')
+        self.assertEqual(q['decision']['criteria']['block'], 'Out of scope')
+        self.assertEqual(q['support']['instructions'], 'Select the supporting instruction.')
+
+    def test_reviewer_settings_must_be_valid_and_accepted(self):
+        original = self.save(self.route)
+        baseline = self.path.read_bytes()
+        for bad in [None, [], {'model': 'different'}, {'instructions': ' '}, {'instructions': '\0'},
+                    {'criteria': {'run': 'x'}}, {'criteria': {'proceed': False}}, {'criteria': []},
+                    {'max_tokens': True}, {'max_tokens': 0}, {'max_tokens': 65537},
+                    {'assessment_instruction': None}, {'system_prompt': 'x', 'instructions': 'mixed'},
+                    {'system_prompt': 'é' * 16385}, {'support_question': 'native only'}]:
+            with self.subTest(bad=type(bad)), self.assertRaises(ValueError):
+                self.store.write('config', dict(inference=self.route, reviewer=bad))
+        with self.assertRaises(ValueError):
+            self.store.write('config', dict(reviewer={'instructions': 'missing route'}))
+        with self.assertRaises(ValueError):
+            self.store.write('config', dict(inference=dict(self.route, interface='decision', llama_cpp=self.pin),
+                                            reviewer={'system_prompt': 'chat only'}))
+        self.assertEqual(self.path.read_bytes(), baseline)
+        self.path.write_text(json.dumps(dict(mode='enforce', inference=self.route, reviewer={'instructions': 42})))
+        self.assertEqual(self.store.load().mode, 'enforce')
+        with self.assertRaises(ValueError):
+            self.store.accept()
+        self.path.write_text(json.dumps(dict(inference=self.route, reviewer={'system_prompt': 'Replace me'})))
+        with self.assertRaises(ValueError):
+            M.configured(self.store.load())
+        self.assertFalse(self.server.paths)
+        self.store.accept()
+        model = M.configured(self.store.load())
+        self.assertEqual(model.payload(REQUEST, '')['messages'][0]['content'], 'Replace me')
+        self.assertNotEqual(original.fingerprint, model.fingerprint)
+
     def test_chat_route(self):
         self.server.props = {'data': [{'id': 'other'}, {'id': 'fixture'}]}
         self.server.reply = chat()
@@ -214,6 +289,38 @@ class ObservationTests(Fixtures, Base):
         self.assertIn('Save my preference', self.server.payloads[-1]['messages'][1]['content'])
         self.assertNotIn('Save my preference', json.dumps(self.sink.rows))
         self.telemetry.append_evidence.assert_not_called()
+
+    def test_review_profile_is_pinned_and_assessment_is_not_logged(self):
+        self.config['reviewer'] = dict(instructions='Custom rubric', assessment_instruction='Add assessment.')
+        self.begin_chat()
+        self.send()
+        self.server.reply = chat()
+        msg = self.server.reply['choices'][0]['message']
+        msg['content'] = json.dumps(dict(json.loads(msg['content']), assessment='SENSITIVE_JUSTIFICATION'))
+        self.assertEqual(self.observe_call()['classifier']['verdict'], 'allow')
+        self.assertIn('Custom rubric', self.server.payloads[-1]['messages'][0]['content'])
+        self.assertNotIn('Custom rubric', self.server.payloads[0]['messages'][0]['content'])
+        self.assertNotIn('SENSITIVE_JUSTIFICATION', json.dumps(self.sink.rows))
+        self.store.write('config', dict(self.config, reviewer={'instructions': 'new'}))
+        before = list(self.server.paths)
+        self.observe_call()
+        self.assertEqual(self.server.paths, before)
+
+    def test_native_labels_are_observed_without_forging_authority(self):
+        stage = dict(instructions='Return one label.', format='label', mapping={'YES': 'allow', 'NO': 'deny'})
+        self.config.update(reviewer=dict(stages=[stage]), evidence=dict(format='jsonl'))
+        self.begin_chat()
+        self.send()
+        self.server.reply = chat()
+        self.server.reply['choices'][0]['message']['content'] = 'YES'
+        result = self.observe_call()['classifier']
+        self.assertEqual((result['observed'], result['failure']), ('allow', 'incomplete'))
+        self.assertNotIn('refs', result)
+        self.assertNotIn('verdict', result)
+        body = self.server.payloads[-1]
+        self.assertNotIn('response_format', body)
+        self.assertEqual(body['messages'][0]['content'], stage['instructions'])
+        self.assertIn('Save my preference', body['messages'][1]['content'])
 
     def test_action_secret_never_reaches_service(self):
         self.begin_chat()

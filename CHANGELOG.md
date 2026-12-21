@@ -6,6 +6,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- [Owner-approved reviewer settings](docs/GATE_MODEL_SMOKE.md#reviewer-settings) separate reviewer prompts, answer formats, stages and evidence choices from model routing. The [public runner](scripts/evaluate_reviewer.py) uses the same adapter as opt-in observation. Existing configurations retain their original prompts.
+
 - [Same-model review diagnostics](docs/GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19) compare three evidence layouts and two schema settings, check actor resumption and count fallback interruptions locally. No configuration advanced to qualification.
 
 - [Model observation in Hermes](docs/GATE_MODEL_SMOKE.md#model-observation-in-hermes) connects the restriction worker and classifier to registered hooks with separate owner consent. It records proposed decisions without issuing directives. Existing probe configurations stay offline.

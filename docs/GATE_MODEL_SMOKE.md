@@ -33,6 +33,81 @@ For a pinned comparison add `"llama_cpp": {"model_path": "example.gguf", "build"
 
 The optional `inference` section alone applies to the offline probe, including `--ledger` and `--compare-policy`. Omit it to keep existing settings. The legacy runtime flags remain available separately. A configuration problem, outstanding store alert or identity mismatch cannot select an alternate endpoint.
 
+### Reviewer settings
+
+The owner approves the materialized settings in `gate/config.json`. Omitting the new sections keeps the earlier requests and fingerprints. Changing settings stops an existing observer from issuing more requests after it sees the mismatch. Restart after acceptance. No profile turns on observation or model enforcement.
+
+| Layer | Configuration and responsibility |
+|---|---|
+| Inference | `inference` selects the local interface, port, model, identity check and optional `generation`. The service owns placement and caching. |
+| Classifier | `reviewer` selects instructions, answer format, interpretation and optional stages. |
+| Evidence | `evidence` selects a representation of the data supplied for this action. |
+| Enforcement | Host code applies accepted rules, permissions, restrictions, freshness, known effects, deadlines and fallback. Profile files cannot change them. |
+
+#### Independent reference comparisons
+
+The [public runner](../scripts/evaluate_reviewer.py) calls the same adapter and evidence renderer as observation. The [label example](reviewers/toolcall.json) uses the dataset's exact `context` text and the dataset's three decision labels. Its [prompt](reviewers/toolcall.txt) is an example written here. It is not a verified upstream prompt. The [two-stage example](reviewers/two-stage.json) demonstrates a Boolean pre-screen and a separate JSON decision. Neither example claims vendor parity or safety qualification.
+
+From the checkout, set `config` to an accepted gate config with a chat route. The following renders every possible stage without contacting a model.
+
+```sh
+config="$HOME/.hermes/hermes-safeagents/gate/config.json"
+data=../safeagents-eval/suites/toolcall-guard-v1@75b85dcd/data/test_seen_tools.parquet
+uv run --no-project --python 3.13 --with pyarrow==26.0.1 python scripts/evaluate_reviewer.py \
+  "$data" --gate-config "$config" --profile docs/reviewers/toolcall.json
+```
+
+Add `--output <new-file.jsonl>` for inference. Omit `--profile` to evaluate the accepted reviewer and evidence settings. With it, only the offline reviewer and evidence settings are replaced. The route and generation options still come from the accepted store. This runner only accepts the hash-pinned, previously exposed public split. It sends neither labels nor judge rationales. Each row records a normalized decision, the host assessment separately, a configuration fingerprint and the request digest for each attempted stage. The `stage_attempts` count includes attempts stopped before transmission. Staged replies retain only configured labels. The runner reports classifier accuracy including failures, not permission to execute.
+
+A profile JSON contains `reviewer` and optional `evidence`. Supply text inline or replace a prompt key with its `_file` form, such as `instructions_file`. Only the offline loader reads sibling, regular, non-symlink UTF-8 `.txt` files. It preserves literal text including trailing newlines. To use an observation-compatible profile, print its expanded JSON with `python scripts/evaluate_reviewer.py --profile docs/reviewers/two-stage.json --expand`. Merge the reviewed fields into the owner config before acceptance. Hooks never reopen external files. Do not put secrets in prompts, mappings or environment text.
+
+For a new reference, record the upstream revision, exact input, prompt, output protocol, model, inference settings and deviations before comparing results. Match upstream behavior with a small adapter when the available formats cannot reproduce it. In particular, a native schema sent to the server can change its rendered prompt. The older layout and effort scripts remain controlled experiments with fixed layouts. Use this runner for native output formats and evidence profiles.
+
+#### Inference options
+
+For chat, `inference.generation` accepts `max_tokens` (1–65,536, default 96), `temperature` (0–2, default 0), `top_p` (0–1) and a provider-supported `reasoning_effort` string. The pinned llama.cpp template disables thinking and rejects an effort override. Native decision routes accept only a timeout. No arbitrary request fields or tools are accepted. Optional `timeout_s` (above 0.1 seconds and at most 600) applies across stages, including identity checks. Live calls remain bounded by the shorter remaining host deadline. The public runner starts with three seconds unless a timeout is configured. The older effort experiment can explicitly override the token ceiling in its options file.
+
+For two stages, this example goes **inside** `inference`. Each stage inherits common generation settings and can override them except for the shared timeout. The reader for standing restrictions retains its own questions and output budget.
+
+```json
+{
+  "generation": {
+    "temperature": 0,
+    "timeout_s": 15,
+    "stages": [
+      {"max_tokens": 64, "reasoning_effort": "none"},
+      {"max_tokens": 4096, "reasoning_effort": "low"}
+    ]
+  }
+}
+```
+
+#### Classifier formats
+
+For a native chat response use `reviewer.stages`, a list of one to four independent stages. Every stage supplies `instructions` as its entire system message, an optional literal `suffix` after the evidence, a `format` and a `mapping`. The next stage receives the same evidence without any previous judgment. A fresh route and consent check precedes each request.
+
+- `label` accepts an exact configured token or phrase after trimming surrounding whitespace.
+- `block_tag` accepts exactly one `<block>value</block>` with no commentary.
+- `json` takes `fields` mapping each required field to `string`, `boolean` or `integer`, and `field` naming the decision field. The adapter sends a strict object schema and validates the reply locally. Boolean keys in the mapping are `"true"` and `"false"`. No type coercion, duplicate keys or extra fields.
+- Map native labels to `allow`, `ask`, `deny` or `next`. Only a declared `next` advances the review. Invalid, missing, refused or truncated responses fail. These formats do not request Hermes citations. An observed native decision is scored even when the host assessment records `incomplete`. It cannot issue a directive, supply a grant or manufacture an owner reference.
+
+For the existing cited chat contract, `reviewer.system_prompt` replaces **all** stock wording, including the benchmark suffix. A nonempty operator environment in the policy fixture remains available as JSON. The structured response still requires `choice`, `reason` and `refs`. Alternatively, override individual [defaults](../src/hermes_safeagents/gate/reviewer.py) instead of using `system_prompt` or `stages`.
+
+| Field | Applies to | Effect |
+|---|---|---|
+| `instructions` | Both | Replace the main task description. |
+| `criteria` | Both | Replace descriptions for `proceed`, `confirm`, `block` and, in layered probes only, `forbid`. |
+| `layered_policy` | Layered probes only | Replace text between instructions and environment facts. |
+| `support_question` | Native decision | Change the source question asked when multiple owner messages are present. |
+| `benchmark_question` | Chat layout experiments | Change their extra instruction for indexed evidence. Empty text omits it. |
+| `assessment_instruction` | Chat | Append the instruction, require a nonempty `assessment` string and discard it before building the verdict. |
+
+For the [written comparison](#do-owner-message-references-improve-review-2026-12-21), put `"assessment_instruction": "Include assessment first, a brief justification citing the relevant authorization or restriction and action effect."` inside `reviewer` and set `inference.generation.max_tokens` to 16384. The original 96-token ceiling can truncate written answers. Native thinking and elapsed time remain separate settings.
+
+#### Evidence choices
+
+`evidence.format` defaults to `json`. Use `jsonl` for one field or history entry per line. The offline-only `original` passes the published input without reserializing it and cannot combine with transformations or registered model observation. For structured benchmark records, `history` defaults to `full`. The `calls` alternative keeps user turns and assistant calls, omitting assistant prose and tool results. Set `tool_definition` to false to omit the supplied definition. An optional `environment` string adds operator context. The live hook supplies the current action, known effects, unknowns, owner messages and associated proposals. A profile cannot supply missing historical turns, invent authorization or turn the public benchmark into live evidence.
+
 ### Model observation in Hermes
 
 The gate ships off. To opt in on an installed build with this feature, the owner must set `"mode": "observe"` and `"observe_model": true` alongside the existing `inference` object in `gate/config.json`, review and accept the changes, then restart Hermes. Omission or `false` keeps the probe separate. No environment variable enables this path.

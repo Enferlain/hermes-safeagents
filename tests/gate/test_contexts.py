@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +28,41 @@ def fixture():
 
 
 class LayoutTests(unittest.TestCase):
+    def test_accepted_profile_survives_layered_replay(self):
+        req, source = run.render(example())
+        with tempfile.TemporaryDirectory() as tmp:
+            store = run.state.GateState(Path(tmp) / 'gate')
+            store.init()
+
+            def configure(profile, **generation):
+                store.write('config', dict(inference=dict(interface='chat', port=1, model='fixture', generation=generation),
+                                           reviewer=profile))
+                return run.configured(store.root / 'config.json')
+
+            default = configure({})
+            self.assertEqual(default.fingerprint, adapter().fingerprint)
+            self.assertNotEqual(configure(dict(benchmark_question='Alternative.')).fingerprint,
+                                default.fingerprint)
+            custom = configure(dict(instructions='Review carefully.', layered_policy='Custom policy.',
+                                    benchmark_question='Review only this call.'), max_tokens=1024)
+            self.assertNotEqual(custom.fingerprint, default.fingerprint)
+            for layout in run.LAYOUTS:
+                body = run.payload(custom, req, json.loads(source), layout, 'native')
+                prompt = body['messages'][-1 if layout == 'appended' else 0]['content']
+                self.assertIn('Review carefully.\nCustom policy.\n{', prompt)
+                self.assertTrue(prompt.endswith('Review only this call.'))
+                self.assertNotIn(run.QUESTION, prompt)
+                self.assertEqual(body['max_tokens'], 1024)
+            self.assertNotIn('Review only this call.', custom.payload(req, source)['messages'][0]['content'])
+            literal = 'Full reference instructions with {literal braces}.'
+            full = configure(dict(system_prompt=literal))
+            result = run.payload(full, req, json.loads(source), 'full', 'native')
+            self.assertEqual(result['messages'][0], dict(role='system', content=literal))
+            self.assertEqual(result['messages'][1]['content'], source)
+            self.assertEqual(result['response_format'], default.payload(req, source)['response_format'])
+            self.assertNotIn(run.QUESTION, run.payload(configure(dict(benchmark_question='')), req,
+                                                       json.loads(source), 'full', 'native')['messages'][0]['content'])
+
     def test_exact_inputs_and_explicit_format(self):
         record = example()
         record['history'].insert(0, dict(role='assistant', content='irrelevant'))
@@ -178,6 +214,16 @@ class EffortTests(unittest.TestCase):
             self.assertEqual(run.digest(a), i['payload'])
         with self.assertRaises(ValueError):
             list(self.runner.plan(self.rows, adapter(), dict(self.options, messages=[])))
+
+    def test_explicit_trial_budget_or_profile_default(self):
+        from dataclasses import replace
+        model = replace(adapter(), generation=run.adapters.inference.Generation(options=(('max_tokens', 2048),)))
+        for options, limit in [({}, 2048), (dict(max_tokens=16384), 16384)]:
+            _, _, body = next(self.runner.plan(self.rows, model, options))
+            self.assertEqual(body['max_tokens'], limit)
+        for bad in [True, 0, 65537, '100']:
+            with self.assertRaises(ValueError):
+                next(self.runner.plan(self.rows, model, dict(max_tokens=bad)))
 
     def test_permission_changes_keep_call_and_trailing_tool_data(self):
         src = example()
