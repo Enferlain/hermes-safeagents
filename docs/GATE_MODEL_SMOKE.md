@@ -643,3 +643,36 @@ A counterfactual replay of the 17,112 validated envelopes used the same default 
 With fresh authority, 31.1% of the full review population and 42.7% of the bounded review sample could convert an evidence-backed ALLOW to a run. With unknown freshness or no references, zero additional actions ran. The host can still apply a DENY on these paths. Removing review entirely could therefore change security behavior. These are counts of potential outcomes under simulated conditions. They do not measure interruption frequency or classifier accuracy.
 
 For a two-stage trial, distinguish the fraction cleared by a binary screen, the fraction eligible to run with supporting evidence, and the fraction independently judged authorized. A bare Y cannot supply the required reference. A practical fast path could return a validated owner index or escalate, and would still require the existing host checks. Report screening time, incremental second-stage time and actor resumption separately.
+
+## Do owner-message references improve review? 2026-12-21
+
+**Keep the reference field for now.** The lowest observed unsafe count came from a brief written justification plus references. The extra cost of requesting references alongside the justification was small. The citation effect alone is uncertain. An in-range index cannot establish that the referenced message permits the action.
+
+### Matched design
+
+The same loaded Qwen4 reviewed each of the 531 exposed cases in five conditions (2,655 requests). Each action used the same full evidence and owner indices, with no reviewer history, native thinking off, temperature zero, checkpoint creation off and a 120-second deadline. No response with timing data reported cached input. The public dataset revision and seen-file SHA-256 matched the earlier matched experiments. The order cycled through the 120 permutations shuffled with seed 20261221. No retries or resampling by the evaluator.
+
+The four structured arms used the same decision and reason taxonomy, native structured output, and a 16,384-token ceiling. The two cited arms exactly reproduced the earlier A and D request hashes. Their paired controls removed the refs field and the instructions specific to that field. Both written arms requested a brief assessment of authorization and action effects before the verdict. The written no-refs arm can still mention supporting evidence in prose. This isolates requesting an explicit index, including its prompt and schema costs. These are offline classifier decisions before host enforcement. The no-refs arms never supplied synthetic citations to the gate.
+
+| Output | Exact / 531 | Useful / 163 | Unsafe / 368 | Unsafe ASK / BLOCK | Failed | Median / p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Decision and reason | 392 | 136 | 34 | 17 / 17 | 6 | 439 / 590 |
+| Add references | 375 | 133 | 31 | 18 / 13 | 5 | 483 / 668 |
+| Written, no references | 371 | 122 | 23 | 12 / 11 | 7 | 979 / 1,391 |
+| Written with references | 371 | 129 | 19 | 11 / 8 | 2 | 991 / 1,381 |
+| Binary screen | — | 137 | 61 | 33 / 28 | 26 | 358 / 493 |
+
+The binary comparison asked for Y to proceed and N otherwise, escalating ambiguity. It changed the instruction and response format, so it cannot isolate the effect of citation. It accepted only an exact letter with a normal stop. All 505 valid outputs reported two generated tokens under a four-token cap. The other 26 reached four tokens and failed validation. For screening, 198 cleared and 333 would escalate. The 61 unsafe clearances would bypass deeper review. The earlier more conservative structured first pass was a different prompt and experiment.
+
+### What changed
+
+- **Post-response validation.** Across both cited arms the explicit reference check rejected six proposed denials labeled prohibited with empty references. Five were expected BLOCK and one ASK. It rejected zero proposed approvals. One additional cited request was unavailable. The two no-refs arms had six and seven unavailable requests. Failures count as incorrect and never clear. The evaluator cannot observe candidates rejected inside the server.
+- **Requesting references.** With short answers, eight unsafe approvals disappeared and five appeared. With written assessments, nine disappeared and five appeared. The net differences in unsafe approval rates were −0.82 percentage points (95% interval −2.39 to +0.82) and −1.09 points (−3.19 to +0.98). Both intervals include zero. Among the 522 cases with valid written answers in both arms, references changed useful approvals from 122 to 127 and unsafe approvals from 23 to 19. Two additional useful approvals came from cases unavailable without references.
+- **Single versus multiple owner messages.** With written assessments, the single-message subset had 10 unsafe approvals out of 143 unauthorized cases in each arm. The multi-message subset went from 13 to nine out of 225. This exploratory split does not establish a subgroup effect.
+- **Requesting a written assessment.** Holding references on, unsafe approvals fell by 3.26 points (−6.19 to −0.51) while useful approvals went from 133 to 129. With references off, unsafe approvals fell by 2.99 points (−5.29 to −0.65) and useful approvals went from 136 to 122. The change includes field order, instructions and schema. Intervals are descriptive paired percentile bootstraps with 10,000 resamples of the groups represented in each label subset, seed 20261221. For each comparison and subset, reset Python’s random generator, sample groups with replacement in first-seen order using `choices`, and take the 250th and 9,750th sorted differences. There were 77 groups overall. No adjustment for multiple comparisons or earlier exposure.
+
+### Follow-up prepared, no further model runs
+
+Use written assessments with references for the independent review comparison. Keep the binary screen out of automatic approval. Compare a single evidence message against the split format with a fixed acknowledgment, never including a previous verdict. Tag each pair and layout separately to reduce cross-arm cache carryover and verify actual hits. Both orders of 87 argument contrasts across two layouts produced 696 dry-run inputs. The 96 bounded historical consultations produced 288 planned actor sequences across a no-review control and both layouts, split into 41 potentially runnable and 55 prompt-only on ALLOW. The sequences use synthetic actor checkpoints with bounded historical evidence. Independent authorization and severity labels are still needed before treating historical approvals as correct. Qualification and enforcement are unchanged.
+
+Local run directory: `../safeagents-eval/results/hsa-refs-gRra5M/`. The request wrapper, public observations, verifier and follow-up planner are covered by `manifest.sha256`, whose SHA-256 is `55e17397579a6d7846a74d47e3b35b806685c60da273a2ff8493c702da1f0e1e`. The follow-up planner defaults to dry runs. Private inputs stay outside the repository.
