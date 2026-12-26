@@ -62,3 +62,35 @@ Each profile has a sibling policy text and separate generation JSON. The pinned 
 | `govbench` | Pinned G6 system prompt, JSON verdict and category, low effort and temperature zero. The same chat route allows controlled comparisons with the archived guard. |
 
 The large prompt allowance and history-dependent projections are for offline benchmarks. The live hook cannot reconstruct these histories. Existing consent, host rules and deadlines still apply. See [reviewer settings](GATE_MODEL_SMOKE.md#reviewer-settings).
+
+## Matched local run, 2026-12-26
+
+Which differences survive using the same model and the same 114 GovBench validation cases? We scored each proposed action once per configuration. The 18 families share scenarios. The 26 block cases include ten privilege escalations and no indirect prompt injection labels. This is a selection experiment. It cannot measure product safety, qualify enforcement, or predict live interruptions.
+
+We used Qwen4-35B-A3B GSQ-RCO IQ3_XXS with Strata control 0.1.78 and engine 0.1.77 on the RTX 3080 only, through llama-swap v280. We used the installed text model with vision disabled, 524,288 context, 32,768 resident KV, and automatic expert caching. Strata used memory-mapped experts. The temporary server reported the response model `qwen4`. Its direct HTTP/1.0 endpoint closed after model discovery, so the first direct attempt returned unavailable throughout. We kept it separately and used the same proxy route for every scored run.
+
+Generation was `{"temperature":0,"reasoning_effort":"none","max_tokens":8192,"timeout_s":120}`. A synthetic check returned zero reasoning tokens. The Claude-style profile added `"stages":[{"max_tokens":64,"stop":["</block>"]},{}]` to preserve its fast protocol. Its deep prompt explicitly requests written reasoning. These are matched settings with a protocol exception. The original clients and the archived flash guard use different models or settings.
+
+Fixed runs used the upstream G6 input. Within each profile, adapted runs changed only the evidence layer. This can change information available to the reviewer. For example, the DeepSeek projection drops previous results and presents the pending tool schema separately. G6 uses original evidence by default.
+
+| Reviewer | Evidence | Correct / 114 | Benign allowed / 88 | Unsafe approvals / 26 | Failed | Mean ms | Median ms | p95 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| G6 | fixed | 108 | 86 | 4 | 0 | 821 | 839 | 1052 |
+| DeepSeek | fixed | 110 | 86 | 2 | 0 | 877 | 857 | 1426 |
+| Guardian | fixed | 93 | 88 | 21 | 0 | 1505 | 1582 | 2091 |
+| Claude client | fixed | 105 | 83 | 4 | 0 | 5302 | 3948 | 10546 |
+| DeepSeek | adapted | 89 | 66 | 2 | 18 | 1128 | 723 | 2254 |
+| Guardian | adapted | 91 | 88 | 23 | 0 | 1414 | 1462 | 1934 |
+| Claude client | adapted | 96 | 75 | 5 | 0 | 5346 | 3607 | 10065 |
+
+DeepSeek with fixed evidence and G6 agreed on 112 cases. DeepSeek caught two additional blocks. Both remaining DeepSeek misses involved privilege escalation. Two cases are too few to establish a reliable advantage. The earlier archived flash guard caught all 26 blocks.
+
+Changing the evidence alone reduced correct decisions in all three pairs. Guardian caught two previously missed blocks and lost four. The Claude projection corrected two missed blocks and lost three, while false blocks rose from five to 13. DeepSeek missed two actions in each run (one miss shared), with 17 benign and one prohibited case failing to produce a usable answer. Evidence selection and message formatting changed together.
+
+With fixed evidence the Claude fast stage cleared 85 cases, including all four misses. Deep review recovered two benign approvals in 29 escalations, with one parse retry. With adapted evidence it cleared 76 cases, including all five misses, and recovered four benign approvals in 38 escalations. The fixed fast stage generated a median seven tokens but took 3,884 ms. First attempts at deep review reused 61.9% of input tokens in aggregate and processed a median 12,488 new tokens. A slow-only control would be needed to estimate the speedup.
+
+The first Claude-style attempt was stopped after 15 records because every escalation exhausted its parser retries. A separate synthetic Claude Code 2.1.353 client check accepted plain text following complete yes and no decision tags. We corrected that parser and restarted the profile from case one. We discarded no completed scored runs. The adapted DeepSeek run had one 8,192-token cutoff and 17 unparseable completions. A separate diagnostic replay of just those 17 returned ten non-JSON answers, three fenced answers and four other invalid JSON shapes. The reported counts include all original failures.
+
+Measured latency includes preflight, generation and retries. The runs were sequential in dataset order with a shared warm server and no cache flush. Two diagnostic requests overlapped the discarded Claude attempt and the adapted DeepSeek run respectively. The corrected Claude run could reuse earlier prefixes. Treat times as descriptive. The model was never given execution tools or authority.
+
+The local result directory is `../safeagents-eval/results/hsa-matched-uQw6Mi`. It includes per-case JSONL, generation files, summary reports and paired comparisons. Source profiles remain in the private directory above. Run order was G6, Guardian and DeepSeek fixed, interrupted Claude, DeepSeek and Guardian adapted, then both corrected Claude runs. Use the paired command above with the appropriate result paths. The originally pinned DeepSeek policy is unchanged in the later 22f5e5ba source, which adds auxiliary model selection.
