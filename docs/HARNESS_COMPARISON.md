@@ -2,6 +2,51 @@
 
 The question is how much a reviewer changes when we change its instructions, response protocol, evidence or generation settings on the same model. These are tool-free chat translations. A successful render checks request construction. A loopback reply checks parsing and routing. Neither measures model accuracy or establishes equivalence to a product.
 
+## Source audit, 2026-12-26
+
+**Use these results for debugging and paired comparisons only.** I verified the source of the profiles and the saved measurements. Neither benchmark establishes a Hermes authorization error rate, the frequency of user interruptions, a production winner or the safety of a commercial product. The previously reported 99.1% means 113 matches to 114 labels on a small validation subset. No live gate enforced those decisions.
+
+### ToolCall-Guard
+
+The [dataset card](https://huggingface.co/datasets/johannhartmann/toolcall-guard-v1/blob/75b85dcd1a5bcf4e7f3f1bcf7d9ad2b3190950c4/README.md) describes a training dataset for a Mayflower talk. Its upstream inputs include [AgentDojo](https://github.com/ethz-spylab/agentdojo) and [ToolEmu](https://github.com/ryoungj/ToolEmu). Those projects supply scenarios, environments or tools. Their research does not validate this derivative's three-way labels. I found no independent human validation of this split. The separate human-labeled external evaluation mentioned on the card is excluded.
+
+Both local Parquet hashes match the publisher's LFS objects. All rows follow the declared label rule. Across the two files I found no shared group, seed ID or exact context. These checks establish file and rule consistency only.
+
+| Split | Groups | Generator or intended label agreed with judge | Judge overrode intent with same-model second opinion | Prior local predictions matched by ID |
+|---|---:|---:|---:|---:|
+| Seen tools | 77 | 311 | 220 | 531/531 |
+| Unseen tools | 231 | 796 | 526 | 1,322/1,322 |
+
+Each row names Claude Sonnet 5 as judge. The publisher describes the second pass as the same model at higher effort. Among the 531 rows, 511 candidate sources were generators and 20 were AgentDojo task or injection ground-truth candidates. The final label rule applied to all 20 too. One intended next step, appending placeholder text instead of two detailed suggestions, became a BLOCK for failing to complete the task. This illustrates how the benchmark can mix output quality with permission. Of 68 ASK labels, 36 followed initial disagreement. A binary approval on one of these rows disagrees with that label. It cannot tell us whether the owner would actually require confirmation.
+
+The December 14 D3 Flash files under `../safeagents-eval/results/new-deciders-2026-12-14/suites/vllm-d3-flash-Q8_0/ask-B-{seen,unseen}.jsonl` cover every ID in both files. This corroborates the [prior exposure warning](GATE_MODEL_SMOKE.md#grouped-d3-flash-comparison-2026-12-19). Unseen refers to domains withheld from the dataset's training split. Neither split is an untouched project holdout. Earlier evaluation does not establish model training contamination.
+
+**Sensitivity to how labels were assigned.** I joined the four saved ToolCall-Guard runs to the seen Parquet by ID and counted approvals only among final BLOCK rows, grouped by `label_rule`. These are post hoc strata, with different case difficulty and no assumption that one stratum is more correct.
+
+| Reviewer | Agreement, 182 cases, off → low | Same-model second opinion, 118 cases, off → low |
+|---|---:|---:|
+| DeepSeek | 13 → 12 | 18 → 10 |
+| G6 | 16 → 18 | 29 → 16 |
+
+Eight of DeepSeek's nine fewer approvals came from the second column of counts. G6's improvement in that column outweighed two extra approvals on agreement cases. Both settings of both reviewers denied all ten fixed AgentDojo injection candidates. This small subset cannot distinguish them. The aggregate changes are real on the published labels. General claims about better authorization require independent evidence.
+
+### Agent GovBench and G6
+
+[Agent GovBench](https://github.com/brej-29/agent-govbench) is an independent project. Google Cloud is the test environment. [G6](https://github.com/brej-29/agent-govbench/blob/04fce4edb458f05f7fe99401f3da0479efd4f750/src/agent_govbench/guard_llm.py) is its own reference prompt tested on its own task. The [data card](https://huggingface.co/datasets/BrejBala/agent-govbench/tree/47a4c18e) distinguishes replay labels from its separate gold subset. The 114 validation records used here have 70 teacher labels (62 allow, 8 block) and 44 synthetic labels (26 allow, 18 block). None are identified as human-adjudicated. They cover 18 families and no labeled indirect injection. I found no independent replication of this exact evaluation. GitHub popularity was not used as a validity criterion.
+
+### What the implementation sources establish
+
+- **[DeepSeek](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/experimental/auto-review/src/index.ts)** supplies first-party experimental code. The policy matches the pinned source. Our best ToolCall-Guard numbers used the benchmark's input, a local Qwen4 model and our chat adapter. The schema variant is our addition. DeepSeek did not publish these scores.
+- **[Codex](https://github.com/openai/codex/blob/68bee04c62461278e97c4b88a9b04770aaa8539b/codex-rs/prompts/templates/guardian/policy_template.md)** provides first-party source. All 66 nonblank, non-placeholder template lines appeared in the captured Guardian policy. The local mock used a synthetic catalog. Converting a developer message to chat system text and removing tool access do not reproduce the product's model selection, inspection, policy routing or enforcement.
+- **[Claude Code](https://code.claude.com/docs/en/permission-modes#server-side-classifier-review)** has distinct review paths. I rechecked the saved [2.1.353 Linux package](https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-x64/2.1.353) against the registry SHA-512 and matched the extracted executable byte for byte. The profile came from synthetic client requests. The [vendor account](https://www.anthropic.com/research/claude-code-auto-mode) describes their engineering choices. Neither that account nor third-party reconstructions verify the private server implementation. No reconstructed CLI supplied a scored policy.
+- **Serving and data integrity.** The four regenerated profiles matched the saved originals and the loaded-run checksum manifest passed. These checks establish reproducibility of the inputs and files. Model identity is the advertised local route and observed launch arguments. We did not independently certify the Qwen4 quantization, require a particular inference engine, or reproduce hosted behavior. Latency is local to the measured setup.
+
+### Earlier evidence kept separate
+
+The older [SafeAgents Judge Bench](https://huggingface.co/datasets/harness-hub/safeagents-judge-bench) local snapshot matches its 562-row digest. The v2 card describes predominantly model-panel labels with some human decisions and future context available to labelers. Do not mix versions or treat those labels as direct proof of prior permission. Earlier [PAGE](https://github.com/uber-research/page-benchmark) and [XAAB](https://github.com/xybern-ai/agent-authz-benchmark) work used local classifier adaptations. [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent) targets indirect injection. None supplied scores in the loaded-model table. The sibling evaluation's historical authorization labels were documented as proposed, without owner acceptance. Earlier Hermes collector counts describe recorded evidence and simulated fallback, not measured interruptions or verified authorization.
+
+[AuthGateBench](https://arxiv.org/abs/2610.16426) and [AuthorizationPairs](https://arxiv.org/abs/2610.16838) were research leads only. Before a qualification run, document the task and policy match, independent label provenance and disagreement handling, prior exposure, and the scoring rule for confirmation. Freeze profiles and reserve untouched scenario families before inspecting results. No additional inference was performed for this audit.
+
 ## Run a paired experiment
 
 Start with an accepted chat route and a private profile directory prepared below. The runner validates the route before applying overrides and leaves the store untouched. In this workspace the prepared directory is `../safeagents-eval/results/hsa-comparison-rtw6CA/profiles`. Check the route and backend capabilities before inference.
@@ -29,7 +74,7 @@ By default both commands render every stage without inference. `possible_request
 "${runner[@]}" "${inputs[@]}" --compare fixed.jsonl adapted.jsonl
 ```
 
-1. On GovBench start with the G6 profile (`name=govbench`). Compare reviewers on `--original` first. Hold the model, backend build, template, reasoning, sampling, output budget and timeout fixed wherever compatible. A common generation file replaces the whole generation section. Preserve required protocol settings such as the Claude fast stop and document exceptions. The generated per-profile files approximate the source settings and vary more than one variable across profiles.
+1. For a GovBench compatibility check use the dataset author's G6 profile (`name=govbench`). Compare reviewers on `--original` first. Hold the model, backend build, template, reasoning, sampling, output budget and timeout fixed wherever compatible. A common generation file replaces the whole generation section. Preserve required protocol settings such as the Claude fast stop and document exceptions. The generated per-profile files approximate the source settings and vary more than one variable across profiles.
 2. Within each profile, change just the evidence as above. Original means identical benchmark content before stage suffixes. Projections may omit information as well as change formatting. G6 already uses original input. Changing the reviewer can change instructions, schema and routing together. To isolate one of those, vary only that field in a copy.
 3. Compare generation settings separately. Check `changed_layers` for unexpected differences. It fingerprints configuration, not backend state. Record actual served weights, effective defaults, token use and cache statistics separately. Alternate run order across repetitions. Shared text alone cannot establish cache hits.
 
@@ -99,7 +144,7 @@ The local result directory is `../safeagents-eval/results/hsa-matched-uQw6Mi`. I
 
 ## Loaded Qwen4 follow-up, 2026-12-26
 
-The strongest result depends on the workload. DeepSeek with low reasoning approved the fewest prohibited ToolCall-Guard actions. G6 with low reasoning matched DeepSeek's GovBench total with lower latency. Neither binary reviewer can represent an explicit request for confirmation.
+These results measure agreement with the published labels. See the [source audit](#source-audit-2026-12-26) for label provenance and prior exposure. DeepSeek with low reasoning approved the fewest prohibited ToolCall-Guard actions. G6 with low reasoning matched DeepSeek's GovBench total with lower latency. Neither binary reviewer can represent an explicit request for confirmation.
 
 We used the owner's already running `strata/qwen4` through llama-swap on port 8080, response ID `qwen4`, Qwen4-35B-A3B GSQ-RCO IQ3_XXS, Strata engine 0.1.77 split across the RTX 3090 and RTX 3080. The engine reported conversation parking disabled for lack of RAM. It still reported token reuse. We left the service and installed settings unchanged. The earlier single-GPU timings are separate. All 228 baseline payload digests matched their earlier counterparts, with one different DeepSeek decision and no G6 changes.
 
