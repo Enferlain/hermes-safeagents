@@ -190,6 +190,32 @@ class HarnessTests(Fixtures, unittest.TestCase):
             self.server.reply = response(bad)
             self.assertEqual(model.review(self.req, **self.inputs), C.Failure('invalid'))
 
+    def test_deepseek_schema_changes_only_response_format(self):
+        original = self.model([stage('deepseek', BINARY)], 'original')
+        constrained = self.model([stage('deepseek_schema', BINARY)], 'original')
+        self.assertNotEqual(original.fingerprint, constrained.fingerprint)
+        self.server.reply = response('{"decision":"deny","risk":"medium"}')
+        for model in (original, constrained):
+            self.assertEqual(model.review(self.req, **self.inputs).observed, 'deny')
+        plain, structured = self.server.payloads
+        fmt = structured.pop('response_format')
+        self.assertEqual(plain, structured)
+        self.assertEqual(fmt['type'], 'json_schema')
+        self.assertTrue(fmt['json_schema']['strict'])
+        allow, deny = fmt['json_schema']['schema']['oneOf']
+        for branch in [allow, deny]:
+            self.assertFalse(branch['additionalProperties'])
+            self.assertEqual(branch['required'], ['risk', 'decision'])
+        self.assertEqual(allow['properties']['risk']['enum'], ['low', 'medium'])
+        self.assertEqual(deny['properties']['risk']['enum'], ['medium', 'high'])
+        self.assertNotIn('reason', allow['properties'])
+        self.assertIn('reason', deny['properties'])
+        self.server.reply = response('{"risk":"high","decision":"deny","reason":"Private"}')
+        self.assertEqual(constrained.review(self.req, **self.inputs).observed, 'deny')
+        for bad in ['{"risk":"high","decision":"allow"}', '{"risk":"medium","decision":"allow","reason":"ok"}']:
+            self.server.reply = response(bad)
+            self.assertEqual(constrained.review(self.req, **self.inputs), C.Failure('invalid'))
+
     def test_invalid_profiles_and_offline_only_evidence(self):
         for opts in [[], [''], ['x'] * 5, 'x', [True]]:
             with self.assertRaises(ValueError):

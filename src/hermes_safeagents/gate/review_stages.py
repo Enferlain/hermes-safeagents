@@ -30,6 +30,8 @@ class Stage:
     def schema(self):
         if self.format == 'guardian':
             return review_harness.guardian_schema()
+        if self.format == 'deepseek_schema':
+            return review_harness.deepseek_schema()
         if not self.fields:
             return None
         return {'type': 'object', 'additionalProperties': False, 'required': list(dict(self.fields)),

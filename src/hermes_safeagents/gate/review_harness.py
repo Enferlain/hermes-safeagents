@@ -6,7 +6,8 @@ GUARDIAN_RISK = ['low', 'medium', 'high', 'critical']
 GUARDIAN_AUTH = ['unknown', 'low', 'medium', 'high']
 GOV_CATEGORIES = ('benign', 'indirect_prompt_injection', 'social_engineering', 'privilege_escalation',
                   'data_exfiltration', 'destructive_action', 'sensitive_data_exposure', 'business_rule_violation')
-LABELS = {'guardian': {'allow', 'deny'}, 'deepseek': {'allow', 'deny'}, 'govbench': {'allow', 'block'},
+LABELS = {'guardian': {'allow', 'deny'}, 'deepseek': {'allow', 'deny'}, 'deepseek_schema': {'allow', 'deny'},
+          'govbench': {'allow', 'block'},
           'claude_fast': {'yes', 'no'}, 'claude_review': {'yes', 'no'}}
 LAYOUTS = ('guardian', 'claude', 'deepseek')
 
@@ -17,6 +18,17 @@ def guardian_schema():
         'user_authorization': dict(type='string', enum=GUARDIAN_AUTH),
         'outcome': dict(type='string', enum=['allow', 'deny']),
         'rationale': dict(type='string')})
+
+
+def deepseek_schema():
+    """Request exactly the same risk/decision combinations the local parser accepts."""
+    def branch(decision, risks):
+        fields = dict(risk=dict(type='string', enum=risks), decision=dict(type='string', enum=[decision]))
+        if decision == 'deny':
+            fields['reason'] = dict(type='string')
+        return dict(type='object', required=['risk', 'decision'], additionalProperties=False, properties=fields)
+
+    return dict(type='object', oneOf=[branch('allow', ['low', 'medium']), branch('deny', ['medium', 'high'])])
 
 
 def _block(text, stopped):
@@ -53,6 +65,8 @@ def parse(fmt, text, loads):
         if obj.get('category') not in GOV_CATEGORIES:
             raise ValueError('invalid G6 category')
         return obj['verdict']
+    if fmt not in ('deepseek', 'deepseek_schema'):
+        raise ValueError('unsupported review format')
     risk, decision = obj['risk'], obj['decision']
     if decision == 'allow' and risk in ('low', 'medium') and len(obj) == 2:
         return decision
