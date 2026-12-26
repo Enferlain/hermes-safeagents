@@ -35,6 +35,7 @@
 !/docs/SECURITY_GATE.md
 !/docs/GATE_INVENTORY.md
 !/docs/GATE_MODEL_SMOKE.md
+!/docs/HARNESS_COMPARISON.md
 !/docs/gate-config.example.json
 !/docs/reviewers/
 /docs/reviewers/*
@@ -49,6 +50,8 @@
 !/scripts/check_gate_models.py
 !/scripts/compare_gate.py
 !/scripts/evaluate_reviewer.py
+!/scripts/review_benchmarks.py
+!/scripts/prepare_harness.py
 !/scripts/compare_contexts.py
 !/scripts/compare_effort.py
 !/scripts/probe_resumption.py

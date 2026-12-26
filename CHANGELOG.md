@@ -6,6 +6,8 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Added
 
+- [Offline harness comparisons](docs/HARNESS_COMPARISON.md) support four source-based reviewer profiles, two pinned datasets and paired decision reports.
+
 - [Owner-approved reviewer settings](docs/GATE_MODEL_SMOKE.md#reviewer-settings) separate reviewer prompts, answer formats, stages and evidence choices from model routing. The [public runner](scripts/evaluate_reviewer.py) uses the same adapter as opt-in observation. Existing configurations retain their original prompts.
 
 - [Same-model review diagnostics](docs/GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19) compare three evidence layouts and two schema settings, check actor resumption and count fallback interruptions locally. No configuration advanced to qualification.

@@ -14,6 +14,7 @@ from gate.test_compare import sample
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
     import evaluate_reviewer as runner
+    from compare_gate import render
     from compare_contexts import payload
     from hermes_safeagents.gate import adapters, classifier as C, state
 
@@ -34,7 +35,7 @@ class Profiles(Fixtures, unittest.TestCase):
         self.route = dict(interface='chat', port=self.server.server_port, model='fixture')
         self.server.props = {'data': [{'id': 'fixture'}]}
         self.row = dict(sample(1)[0], context='Original prompt\nNo synthetic wrapper.')
-        self.req, self.src = runner.render(json.loads(self.row['record']))
+        self.req, self.src = render(json.loads(self.row['record']))
         self.staged = runner.read_profile(ROOT / 'docs/reviewers/two-stage.json')
 
     def configure(self, profile, **generation):

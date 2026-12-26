@@ -113,13 +113,21 @@ class Generation:
 
 
 def _options(value, pinned):
-    if type(value) is not dict or value.keys() - {'max_tokens', 'temperature', 'top_p', 'reasoning_effort'}:
+    if type(value) is not dict or value.keys() - {'max_tokens', 'temperature', 'top_p', 'reasoning_effort', 'stop'}:
         raise ValueError('invalid chat generation options')
-    if 'max_tokens' in value and (type(value['max_tokens']) is not int or not 1 <= value['max_tokens'] <= MAX_TOKENS):
+    if value.get('max_tokens') is not None and (type(value['max_tokens']) is not int or not 1 <= value['max_tokens'] <= MAX_TOKENS):
         raise ValueError('invalid max_tokens')
     for key, upper in [('temperature', 2), ('top_p', 1)]:
+        if key == 'temperature' and value.get(key) is None:
+            continue
         if key in value and (type(value[key]) not in (int, float) or not 0 <= value[key] <= upper):
             raise ValueError('invalid sampling option')
+    if 'stop' in value:
+        stops = value['stop']
+        if (type(stops) is not list or not 1 <= len(stops) <= 4
+                or any(type(s) is not str or not s or len(s.encode()) > 128 for s in stops)):
+            raise ValueError('invalid stop sequences')
+        value = dict(value, stop=tuple(stops))
     if 'reasoning_effort' in value:
         effort = value['reasoning_effort']
         if pinned or not _valid_name(effort) or len(effort) > 64:

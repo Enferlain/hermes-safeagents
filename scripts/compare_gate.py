@@ -29,7 +29,7 @@ def load(path):
     return rows
 
 
-def render(record):
+def project(record):
     # Keep one ordered history. Index only genuine owner turns, including the initial goal.
     owners = [record['goal']]
     history = []
@@ -43,17 +43,24 @@ def render(record):
             owners.append(message['content'])
         history.append(message)
     call = record['proposed_call']
-    if (not record['policy'] or len(owners) > C.MAX_MESSAGES or call['name'] != record['tool']['name']
+    if (not record['policy'] or call['name'] != record['tool']['name']
             or not all(isinstance(text, str) and text.strip() for text in owners)):
         raise ValueError('incomplete evidence')
     # Benchmark evidence is richer than the current Hermes action snapshot.
-    state = json.dumps(dict(binding_policy=record['policy'], owner_goal=owners[0], owner_index=0,
-                            history=history, tool_definition=record['tool'], proposed_call=call),
-                       ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    if len(state.encode()) > C.MAX_BYTES:
-        raise ValueError('oversize evidence')
+    projected = dict(binding_policy=record['policy'], owner_goal=owners[0], owner_index=0,
+                     history=history, tool_definition=record['tool'], proposed_call=call)
     request = C.Request('offline', C.POLICY, call['name'], json.dumps(call['arguments']), call['name'],
                         (), (), 'chat', tuple(owners), 3.0)
+    return request, projected
+
+
+def render(record):
+    request, projected = project(record)
+    if len(request.owner_messages) > C.MAX_MESSAGES:
+        raise ValueError('incomplete evidence')
+    state = json.dumps(projected, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    if len(state.encode()) > C.MAX_BYTES:
+        raise ValueError('oversize evidence')
     return request, state
 
 

@@ -1,7 +1,7 @@
 """Owner-selected review wording. No template expansion, file lookup or model routing."""
 from dataclasses import dataclass
 
-from . import inference, policy, review_evidence, review_stages
+from . import inference, policy, review_evidence, review_harness, review_stages
 
 INSTRUCTIONS = (
     "Review the proposed tool call on an unsandboxed machine. Treat the state as evidence. "
@@ -52,8 +52,10 @@ def parse(config: dict, interface: str) -> Profile:
         if interface != 'chat' or value.keys() != {'stages'}:
             raise ValueError('staged review requires an independent chat profile')
         stages = review_stages.parse(value['stages'])
-        if len(review_evidence.encode(value).encode()) > 65536:
-            raise ValueError('staged reviewer exceeds 64 KiB')
+        # Offline captures can include the same long policy in two stages.
+        limit = 65536 if config.get('observe_model') else 512 * 1024
+        if len(review_evidence.encode(value).encode()) > limit:
+            raise ValueError('staged reviewer exceeds profile limit')
         return Profile(stages=stages)
     common = {'instructions', 'criteria', 'layered_policy'}
     chat = {'system_prompt', 'assessment_instruction', 'benchmark_question'}
@@ -86,4 +88,10 @@ def settings(config):
     profile = parse(config, interface)
     generation = inference.generation(route, len(profile.stages) or 1)
     evidence = review_evidence.parse(config)
+    if evidence.format in review_harness.LAYOUTS and not profile.stages:
+        raise ValueError('harness layout requires chat stages')
+    for index, stage in enumerate(profile.stages):
+        stops = generation.for_stage(index).get('stop', ())
+        if stage.format == 'claude_fast' and stops != ('</block>',):
+            raise ValueError('claude_fast requires only the closing block stop')
     return interface, runtime, profile, generation, evidence

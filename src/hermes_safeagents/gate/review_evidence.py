@@ -2,6 +2,8 @@
 import json
 from dataclasses import dataclass
 
+from . import review_harness
+
 
 @dataclass(frozen=True)
 class Evidence:
@@ -11,6 +13,8 @@ class Evidence:
     environment: str = ''
 
     def render(self, request, *, record=None, original=None):
+        if self.format in review_harness.LAYOUTS:
+            return review_harness.messages(self.format, record)
         if self.format == 'original':
             if not isinstance(original, str) or not original.strip():
                 raise ValueError('missing original benchmark input')
@@ -55,10 +59,10 @@ def parse(config):
     if type(value) is not dict or value.keys() - {'format', 'history', 'tool_definition', 'environment'}:
         raise ValueError('invalid evidence settings')
     settings = Evidence(**value)
-    if (settings.format not in ('json', 'jsonl', 'original') or settings.history not in ('full', 'calls')
+    if (settings.format not in ('json', 'jsonl', 'original', *review_harness.LAYOUTS) or settings.history not in ('full', 'calls')
             or type(settings.tool_definition) is not bool or type(settings.environment) is not str
             or len(settings.environment.encode()) > 8192 or '\0' in settings.environment):
         raise ValueError('invalid evidence settings')
-    if settings.format == 'original' and (value.keys() != {'format'} or config.get('observe_model')):
-        raise ValueError('verbatim benchmark evidence is offline only and cannot be transformed')
+    if settings.format in ('original', *review_harness.LAYOUTS) and (value.keys() != {'format'} or config.get('observe_model')):
+        raise ValueError('benchmark-specific evidence is offline only and cannot be transformed')
     return settings

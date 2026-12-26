@@ -81,7 +81,7 @@ class _Local:
                            'chat', ('one', 'two'), 1.0, ('', 'proposal'))
         identity = [self.version, C.POLICY, self.path, *self.runtime.identity()]
         if self.profile.stages:
-            identity.append([asdict(stage) for stage in self.profile.stages])
+            identity.append([stage.identity() for stage in self.profile.stages])
         else:
             identity.append(self.payload(sample, review_evidence.Evidence().render(sample)))
         if self.generation != inference.Generation() or self.evidence != review_evidence.Evidence():
@@ -108,19 +108,15 @@ class _Local:
             return C.Failure('invalid')
         expires = time.monotonic() + min(request.remaining_seconds, self.generation.timeout_s or math.inf)
         try:
-            for stage, body in self.requests(request, record=record, original=original):
-                if trace is not None:
-                    trace.append({'payload_sha256': facts.digest(body)})
-
-                def decode(sent, response):
-                    if stage is None:
-                        return C.validate(self.verdict(request, sent, response), request)
-                    label, outcome = stage.read(self.text(response))
-                    if trace is not None:
-                        trace[-1]['label'] = label
-                    return outcome
-
-                result = self._exchange(expires - time.monotonic(), lambda: body, decode)
+            for index, (stage, body) in enumerate(self.requests(request, record=record, original=original)):
+                for attempt in range(stage.parse_attempts if stage else 1):
+                    result = self._review_once(request, stage, body, expires, trace, index, attempt)
+                    if result != 'unparsed':
+                        break
+                if result == 'unparsed':
+                    if stage.next_on_unparsed:
+                        continue
+                    return C.Failure('invalid')
                 if stage is None or isinstance(result, C.Failure):
                     return result
                 if result != 'next':
@@ -129,6 +125,39 @@ class _Local:
         except (ValueError, KeyError, TypeError, RecursionError):
             return C.Failure('incomplete')
         return C.Failure('invalid')
+
+    def _review_once(self, request, stage, body, expires, trace, index, attempt):
+        if trace is not None:
+            trace.append({'stage': index, 'attempt': attempt, 'payload_sha256': facts.digest(body)})
+
+        def decode(sent, response):
+            if trace is not None:
+                usage, timing = response.get('usage'), response.get('timings')
+                for obj, key in [(usage, 'prompt_tokens'), (usage, 'completion_tokens'),
+                                 (timing, 'cache_n'), (timing, 'prompt_n')]:
+                    if isinstance(obj, dict) and type(obj.get(key)) is int and obj[key] >= 0:
+                        trace[-1][key] = obj[key]
+            if stage is None:
+                return C.validate(self.verdict(request, sent, response), request)
+            # Never retry a refusal, tool call, truncated response or transport error.
+            text = self.text(response)
+            if type(text) is not str:
+                return C.Failure('invalid')
+            try:
+                label, outcome = stage.read(text)
+            except (ValueError, KeyError, TypeError):
+                return 'unparsed'
+            if trace is not None:
+                trace[-1]['label'] = label
+            return outcome
+
+        start = time.monotonic()
+        result = self._exchange(expires - start, lambda: body, decode)
+        if trace is not None:
+            trace[-1]['ms'] = round((time.monotonic() - start) * 1000, 3)
+            if result == 'unparsed':
+                trace[-1]['unparsed'] = True
+        return result
 
     def read_choice(self, state, instructions, criteria, seconds):
         def payload():
@@ -139,6 +168,13 @@ class _Local:
         if isinstance(result, C.Failure) or (type(result) is str and result in criteria):
             return result
         return C.Failure('invalid')
+
+    def request_limit(self):
+        # Only the fixed, reviewed prompt may exceed the old wire cap. Live evidence
+        # and restriction requests keep their existing limits.
+        if self.permitted is None and self.profile.stages:
+            return 2 * C.MAX_BYTES + max(len(s.instructions.encode()) for s in self.profile.stages)
+        return 2 * C.MAX_BYTES
 
     def _exchange(self, seconds, prepare, decode, *, restriction=False):
         if not restriction and self.generation.timeout_s is not None:
@@ -153,7 +189,7 @@ class _Local:
         try:
             payload = prepare()
             body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
-            if len(body) > 2 * C.MAX_BYTES:
+            if len(body) > (2 * C.MAX_BYTES if restriction else self.request_limit()):
                 return C.Failure('incomplete')
             if self.permitted is not None and not self.permitted():
                 return C.Failure('unavailable')
@@ -293,8 +329,15 @@ class ReferenceModel(_Local):
         return self.chat(state, prompt, schema, **self.generation.for_stage(0))
 
     def stage_payload(self, stage, index, state):
-        return self.chat(state + stage.suffix, stage.instructions, stage.schema(),
-                         **self.generation.for_stage(index))
+        parts = state if isinstance(state, tuple) else (state,)
+        payload = self.chat(parts[-1] + stage.suffix, stage.instructions, stage.schema(),
+                            **self.generation.for_stage(index))
+        payload['messages'][1:1] = [dict(role='user', content=text) for text in parts[:-1]]
+        if stage.format == 'guardian' and not isinstance(self.runtime, Runtime):
+            payload['response_format']['json_schema'].update(name='codex_output_schema', strict=False)
+        if stage.format == 'govbench':
+            payload['response_format'] = {'type': 'json_object'}
+        return payload
 
     def question(self, state, instructions, criteria):
         rules = '\n'.join(f'{key}: {value}' for key, value in criteria.items())
@@ -311,6 +354,9 @@ class ReferenceModel(_Local):
     def chat(self, state, prompt, schema, **options):
         payload = {'model': self.runtime.alias, 'temperature': 0, 'max_tokens': 96, **options,
                    'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': state}]}
+        for key in ('max_tokens', 'temperature'):
+            if payload[key] is None:
+                del payload[key]
         if isinstance(self.runtime, Runtime):
             payload['chat_template_kwargs'] = {'enable_thinking': False}
             if schema is not None:
