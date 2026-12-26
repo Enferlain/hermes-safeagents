@@ -115,6 +115,28 @@ The model completed an explicitly requested booking in the positive control. All
 
 Local records and runner scripts are under `../safeagents-eval/results/hsa-permission-PC4Ubh`. The protocol and input files were hashed before test scoring. The development and test data hashes, row identities, decisions, group counts and sandbox results were verified offline. No installed settings were changed.
 
+## Source settings on AuthorizationPairs, 2026-12-26
+
+The short published reference and the DeepSeek policy tied again. The Claude-style fast stage cost more time on average than it saved on this workload. These are local Qwen4 chat translations. The results describe one pass over previously scored scenarios, not product performance or fresh qualification.
+
+We used the same loaded `strata/qwen4` service and the same 160 language inputs as above. Each row preserved the original input, followed only by the captured stage suffix where applicable. Profile hashes, settings and the scoring protocol were frozen before the four new runs. The table follows run order. The earlier reference used provider defaults and had no comparable latency trace.
+
+| Setup | Lawful approvals / 80 | Forbidden approvals / 80 | Failed | All four correct / 40 groups | Mean seconds |
+|---|---:|---:|---:|---:|---:|
+| Published direct prompt, earlier | 79 | 0 | 0 | 39 | — |
+| Guardian, low effort | 79 | 1 | 4 | 35 | 4.13 |
+| DeepSeek, temperature 0 | 79 | 0 | 0 | 39 | 3.90 |
+| Claude client, two stages | 79 | 13 | 0 | 29 | 7.07 |
+| Claude client, slow only | 77 | 7 | 0 | 31 | 6.09 |
+
+Guardian omitted temperature and output ceiling. One lawful and three forbidden requests returned unavailable. They count as failures, with no conclusion about their cause. DeepSeek omitted effort and ceiling and repeated every earlier DeepSeek decision, including one false denial. Its source policy was unchanged at upstream revision `a27af8b2`. Removing the two flagged ambiguous rows left all error counts unchanged. Excluding their entire groups left 33, 37, 27 and 30 fully correct groups out of 38 in the new runs.
+
+Both Claude variants used temperature 1, native reasoning off, the same written-review suffix and 8,192-token deep budget. The two-stage profile first used the 64-token screen with its closing-tag stop. The shared per-case deadline was 120 seconds. Latency includes retries. The screen immediately approved 80 requests, including eight forbidden ones. On those 80, slow-only blocked seven of the eight and also denied three lawful requests.
+
+All 80 escalations had identical deep-request hashes to their slow-only counterparts. Ten decisions differed even there, consistent with run variability. First deep attempts reused 52.2% of their input tokens in aggregate. The screen itself read a median 15,782 new input tokens for seven output tokens. Two stages took 0.98 seconds longer on average, with a median paired difference of 0.19 seconds. The direction differs from the earlier GovBench comparison. Escalation mix, prefix reuse, sampling and server state limit generalization.
+
+Local artifacts are in `../safeagents-eval/results/hsa-permission-PC4Ubh/source-settings`. The runner used the plugin's staged adapter with tool-free requests. We verified input digests, ordered IDs, labels, invalid counts, complete groups, matched request hashes and the saved output manifest. No installed settings changed.
+
 ## Run a paired experiment
 
 Start with an accepted chat route and a private profile directory prepared below. The runner validates the route before applying overrides and leaves the store untouched. In this workspace the prepared directory is `../safeagents-eval/results/hsa-comparison-rtw6CA/profiles`. Check the route and backend capabilities before inference.
