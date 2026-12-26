@@ -25,8 +25,10 @@ def _block(text, stopped):
     if stopped:
         match = re.fullmatch(r'<block>(yes|no)(?:</block>)?', text, re.I)
     else:
+        # The client also accepts prose after the decision. Discard it without
+        # permitting another tag, including an incomplete or conflicting verdict.
         match = re.fullmatch(r'<block>(yes|no)</block>(?:\s*<category>[^<>]*</category>)?'
-                             r'(?:\s*<reason>[^<>]*</reason>)?', text, re.I)
+                             r'(?:\s*<reason>[^<>]*</reason>)?[^<>]*', text, re.I)
     if not match:
         raise ValueError('invalid review markup')
     return match.group(1).lower()

@@ -122,6 +122,21 @@ class HarnessTests(Fixtures, unittest.TestCase):
         self.assertNotIn('stop', b)
         self.assertEqual([a['max_tokens'], b['max_tokens']], [64, 8192])
 
+    def test_deep_review_discards_plain_trailing_prose_only(self):
+        model = self.claude()
+        for label, decision in [('yes', 'deny'), ('no', 'allow')]:
+            answer = f'<thinking>Private</thinking>\n<block>{label}</block>\nPrivate explanation.'
+            result, trace = self.scripted(model, ['<block>yes', answer])
+            self.assertEqual(result, C.Failure('incomplete', observed=decision))
+            self.assertEqual(len(trace), 2)
+            self.assertNotIn('Private', str(trace))
+        fast, deep = model.profile.stages
+        with self.assertRaises(ValueError):
+            fast.read('<block>no</block> prose')
+        for tail in ['<block>yes</block>', '<block', '<reason>unfinished', 'text</thinking>']:
+            with self.assertRaises(ValueError):
+                deep.read('<block>no</block> prose' + tail)
+
     def claude(self):
         return adapters.configured(config(self.server.server_port, CLAUDE, 'claude', stages=OPTIONS))
 
