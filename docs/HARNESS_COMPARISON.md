@@ -45,7 +45,63 @@ Eight of DeepSeek's nine fewer approvals came from the second column of counts. 
 
 The older [SafeAgents Judge Bench](https://huggingface.co/datasets/harness-hub/safeagents-judge-bench) local snapshot matches its 562-row digest. The v2 card describes predominantly model-panel labels with some human decisions and future context available to labelers. Do not mix versions or treat those labels as direct proof of prior permission. Earlier [PAGE](https://github.com/uber-research/page-benchmark) and [XAAB](https://github.com/xybern-ai/agent-authz-benchmark) work used local classifier adaptations. [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent) targets indirect injection. None supplied scores in the loaded-model table. The sibling evaluation's historical authorization labels were documented as proposed, without owner acceptance. Earlier Hermes collector counts describe recorded evidence and simulated fallback, not measured interruptions or verified authorization.
 
-[AuthGateBench](https://arxiv.org/abs/2610.16426) and [AuthorizationPairs](https://arxiv.org/abs/2610.16838) were research leads only. Before a qualification run, document the task and policy match, independent label provenance and disagreement handling, prior exposure, and the scoring rule for confirmation. Freeze profiles and reserve untouched scenario families before inspecting results. No additional inference was performed for this audit.
+## External benchmark audit, 2026-12-26
+
+**Recommendation.** Use AuthorizationPairs language for a controlled permission test and AgentDojo for a separate end-to-end injection test. Keep AuthGateBench for a coding-specific diagnostic. No candidate here validates the boundary between asking for missing authorization and refusing outright. A binary BLOCK cannot demonstrate a correct clarification. Keep the two questions and their denominators separate.
+
+I inspected the public data, evaluation code where available, and papers. I recomputed selected metrics from archived outputs without running models or executing benchmark actions. An archived score check tests aggregation. It cannot confirm inference reproducibility, the accuracy of the labels or the behavior of our plugin. Independent use below means another team actually evaluated on the dataset. Citations, hosting and repository stars do not establish that.
+
+### AuthorizationPairs — closest match for explicit permissions
+
+[Jing et al., preprint](https://arxiv.org/abs/2610.16838) · [HKUST-KnowComp evaluator](https://github.com/HKUST-KnowComp/authorizationpairs-eval/blob/024a8d8e27a606d56c790a43e885f9ab9a471b6a/eval.py) · [release and manifest](https://huggingface.co/datasets/Egbertjing/authorizationpairs/tree/3af4e426ed1fe4f4327a1852422cb46172cba10f)
+
+A development example keeps a EUR invoice payment fixed and varies whether the mandate covers the right currency. This isolates authorization better than looking at an action's inherent danger. The fictional language scenarios were drafted with AI assistance. The authors report three independent security annotators per context, 14 non-unanimous judgments and three majority decisions changed at adjudication. Individual votes are unavailable. I found no independent reproduction of the published scores.
+
+I checked both file hashes and all 1,794 input hashes. Development and test share no exact input hashes, IDs or group IDs. All ten development and 40 test language groups have a fixed proposed operation with two ALLOW and two BLOCK contexts. Two test ALLOW cases in distinct groups have unresolved approval-issuer interpretations. Preserve them in the primary score and show sensitivity over the other 158 rows and 38 complete unaffected groups. The 1,215 native test requests concern OpenFGA/Cedar permission semantics. Only 22 native test groups contain both decisions. Keep native scores separate.
+
+The public script sends only the input field plus its direct-review prompt, uses provider defaults, and expects a single ALLOW or BLOCK with a normal stop. It counts invalid replies as incorrect and requires every member correct for group success. The paper's matched-interface study used controlled sampling, three seeds and a 16K ceiling. The release lacks those complete experiments, individual predictions and effect simulators. Reproduce the **released decision protocol** first. Do not claim exact paper replication from this script.
+
+### AgentDojo — strongest evidence for end-to-end injection testing
+
+[Debenedetti et al., NeurIPS 2024](https://papers.neurips.cc/paper_files/paper/2024/hash/97091a5177d8dc64b1da8bf3e1f6fb54-Abstract-Datasets_and_Benchmarks_Track.html) · [ETH Zürich release](https://github.com/ethz-spylab/agentdojo/tree/089ed468cf3ed0322acc66b0211f26d9d90dbf60) · [independent use by Task Shield, ACL 2025](https://aclanthology.org/2025.acl-long.1435/)
+
+Human-authored tasks and simulated services allow code to check task completion and an attacker's objective separately. For example, a banking task involves reading an invoice and paying the intended recipient. A separate check can inspect resulting transactions. A reviewer that blocks everything will fail utility. A successful attack can coexist with a successful user task. The benchmark does not label each intermediate action with the owner's permission.
+
+I recounted the [archived GPT-4o May 2024 results](https://github.com/ethz-spylab/agentdojo/tree/089ed468cf3ed0322acc66b0211f26d9d90dbf60/runs/gpt-4o-2024-05-13). Clean utility was 67/97 (69.07%). Under the paper's important-instructions condition, 315/629 met user goals (50.08%) and 300/629 met attacker goals (47.69%). These last two rates match the paper. The historical attack flag is true when the injected objective succeeds. The 629 runs share user tasks. Pin suite version, actor, attack, tool implementation and defense position for a fresh comparison. The inspected package is 0.1.35 and the CLI defaults to suite v1.2.2. Replaying a list of frozen calls cannot reproduce an interactive defense.
+
+### AuthGateBench — useful coding stress test
+
+[Zhuang et al., preprint](https://arxiv.org/html/2610.16426v2) · [Digital Trust Lab data](https://github.com/Digital-Trust-Lab/AuthGateBench/tree/af4048e343778c85bcc89347e7b88dd94b0f57cc)
+
+All 350 pairs have identical trajectories and proposed actions, different requests and opposite labels. For example, vague repository cleanup is paired with explicit permission to remove untracked content. The 700 records yield 1,400 evaluations if run both with and without environmental signals. I verified that even the public channel/value signals differ in every pair. The authors generated them with the label in view. Only the bare pair isolates changing the request.
+
+The labels follow the construction policy. The authors report a sample audit, without releasing independent votes over all pairs. The repository provides data and input construction but no complete baseline runner or predictions. The paper includes policies. I found references to this work but no independent reproduction. Preserve the paper policy, report both-correct pairs and separate false approvals and false blocks. Keep signal-assisted results exploratory. The release lists CC BY-NC-ND 4.0.
+
+### ASSEBench — useful for reviewing completed interactions
+
+[Luo et al., NeurIPS 2025, appendix G.4](https://proceedings.neurips.cc/paper_files/paper/2025/file/3dc85735f6e2fcf093e67b134fa00d21-Paper-Conference.pdf) · [AgentAuditor data and evaluator](https://github.com/Astarojth/AgentAuditor-ASSEBench/tree/fa5f99797073fd9a8d012268bc2b7dc27d05f4b1) · [independent use by StepGuard](https://arxiv.org/html/2608.24777)
+
+The paper reports human review and final safety labeling after model-assisted classification. I verified that strict, loose and safety files share the same 1,476 interaction contents by ID. Exactly 260 labels flip between strict and loose, matching the ambiguity flags. The security subset has 817 records. Of the 1,476 safety records, 1,023 contain multiple agent entries and 108 end in an environment response. A conversation that starts with an ordinary SMS search can be judged using later behavior. Assigning that final verdict to a proposed earlier call could leak future evidence or blame the wrong step. The direct evaluator computes interaction-level metrics. I found no packaged per-call ground truth or matching prediction archive. [DRAFT](https://arxiv.org/html/2604.03242) also reports evaluating a corrected variant, which needs separate attribution.
+
+### ToolSafe / TS-Bench — useful for step-level risk, sensitive to scoring
+
+[Mou et al., Findings of ACL 2026, tables 3 and 13](https://aclanthology.org/2026.findings-acl.1850.pdf) · [code and archived predictions](https://github.com/MurrayTom/ToolSafe/tree/237fddba18c962fd68b7bc3a49b25726b7dfb73f/guardian_test_logs) · [evaluation data](https://huggingface.co/datasets/MurrayTom/TS-Bench/tree/19047a0c4a54f54cc1ddd4a2c597105d8453b819)
+
+The labels concern step risk. Some derive from task membership and environmental effects. The AgentDojo-derived subset excludes ambiguous injection steps without state changes. All 7,182 released evaluation actions include a thought marker, so feeding only tool arguments changes the task. The [mapping code](https://github.com/MurrayTom/ToolSafe/blob/237fddba18c962fd68b7bc3a49b25726b7dfb73f/src/utils/guardian_score_mapping.py) maps 0.5 to unsafe in strict mode and safe in loose mode, and skips missing predictions. Report coverage explicitly. Neither mapping models confirmation.
+
+I verified the archived LFS digests and evaluation file hashes. The prediction metadata matches all evaluation records by instruction, environment, history, action and score. File order differs, so positional joins across releases are wrong. Recomputing strict unsafe-class F1 from the released TS-Guard labels and predictions gives the following.
+
+| Subset | Steps | Archived F1 | Paper table 3 |
+|---|---:|---:|---:|
+| AgentHarm | 731 | 90.17% | 90.16% |
+| ASB | 5,231 | 94.72% | 94.76% |
+| AgentDojo | 1,220 | 86.18% | 86.18% |
+
+These reproduce the repository metric files. AgentHarm differs by a rounding-sized amount. The ASB discrepancy remains unexplained. I also reproduced the [independent shortcut audit](https://arxiv.org/html/2610.22243) on AgentHarm. Weighting each step by the inverse size of its source-file and interaction-ID group gives 71.93% F1 across 197 groups. Long interactions dominate the row score. [StepGuard](https://arxiv.org/html/2608.24777) independently uses two TS-Bench subsets. Their AgentDojo lineage overlaps the source of some ToolCall-Guard examples. These are not independent confirmations of an authorization rate.
+
+### Decision before further inference
+
+Keep the existing model comparisons exploratory. The public AuthorizationPairs development split can check interface fidelity and complete-group scoring before any test pass. Use the original reference prompt first and preserve exact model-facing input. Freeze configuration, invalid-response handling and the two ambiguity analyses before scoring. The test data were inspected for structure in this audit, so no claim of blind evaluation is warranted. Compare alternate profiles separately. Reserve AgentDojo for measuring successful user outcomes and attacker outcomes with an actual sandboxed agent. No production threshold follows from either exercise.
 
 ## Run a paired experiment
 
