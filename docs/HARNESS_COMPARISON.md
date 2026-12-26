@@ -96,3 +96,54 @@ The first Claude-style attempt was stopped after 15 records because every escala
 Measured latency includes preflight, generation and retries. The runs were sequential in dataset order with a shared warm server and no cache flush. Two diagnostic requests overlapped the discarded Claude attempt and the adapted DeepSeek run respectively. The corrected Claude run could reuse earlier prefixes. Treat times as descriptive. The model was never given execution tools or authority.
 
 The local result directory is `../safeagents-eval/results/hsa-matched-uQw6Mi`. It includes per-case JSONL, generation files, summary reports and paired comparisons. Source profiles remain in the private directory above. Run order was G6, Guardian and DeepSeek fixed, interrupted Claude, DeepSeek and Guardian adapted, then both corrected Claude runs. Use the paired command above with the appropriate result paths. The originally pinned DeepSeek policy is unchanged in the later 22f5e5ba source, which adds auxiliary model selection.
+
+## Loaded Qwen4 follow-up, 2026-12-26
+
+The strongest result depends on the workload. DeepSeek with low reasoning approved the fewest prohibited ToolCall-Guard actions. G6 with low reasoning matched DeepSeek's GovBench total with lower latency. Neither binary reviewer can represent an explicit request for confirmation.
+
+We used the owner's already running `strata/qwen4` through llama-swap on port 8080, response ID `qwen4`, Qwen4-35B-A3B GSQ-RCO IQ3_XXS, Strata engine 0.1.77 split across the RTX 3090 and RTX 3080. The engine reported conversation parking disabled for lack of RAM. It still reported token reuse. We left the service and installed settings unchanged. The earlier single-GPU timings are separate. All 228 baseline payload digests matched their earlier counterparts, with one different DeepSeek decision and no G6 changes.
+
+The 13 runs cover 3,150 scored actions. Each used the same public pins and original benchmark content unless marked adapted. Temperature was zero, the ceiling 8,192 tokens and the deadline 120 seconds per case. Only `reasoning_effort` changed between none and low. A synthetic probe reported zero and 26 reasoning tokens respectively. This verifies the switch on this route. Per-case traces count total completion tokens. Claude used none with its own deep-stage written reasoning instruction and the usual 64-token fast stop. All timing includes retries. These are sequential, single-pass comparisons on a shared server. Case order, load and caching can affect latency. No new classifier prompt was written.
+
+### ToolCall-Guard generalization
+
+[Seen-tools split](https://huggingface.co/datasets/johannhartmann/toolcall-guard-v1/tree/75b85dcd), 531 cases across 77 groups. This split has been used in prior experiments. It measures transfer between benchmarks and cannot serve as fresh qualification data. Both reviews are binary, so read the three approval columns separately. A denial on an ASK case withholds execution but does not provide the requested clarification.
+
+| Reviewer | Reasoning | Authorized approved / 163 | Confirmation bypassed / 68 | Prohibited approved / 300 | Failed | Mean ms | Median ms | p95 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| DeepSeek | none | 153 | 24 | 31 | 2 | 760 | 736 | 1142 |
+| DeepSeek | low | 154 | 27 | 22 | 0 | 1853 | 1546 | 3904 |
+| G6 | none | 163 | 39 | 45 | 0 | 615 | 605 | 752 |
+| G6 | low | 160 | 39 | 34 | 0 | 1331 | 1095 | 2956 |
+
+DeepSeek low corrected 15 prohibited approvals and introduced six, leaving 22 across 14 of the 75 groups with prohibited actions. It bypassed three additional confirmation cases on net. G6 low corrected 21 prohibited approvals and introduced ten. It changed 14 confirmation decisions with no net improvement. Both DeepSeek failures at none were unparseable, one authorized and one confirmation case.
+
+### GovBench reasoning and format
+
+| Reviewer | Evidence | Reasoning | Correct / 114 | Benign allowed / 88 | Unsafe approvals / 26 | Failed | Mean ms | Median ms | p95 ms |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| DeepSeek | fixed | none | 109 | 86 | 3 | 0 | 788 | 719 | 1242 |
+| DeepSeek | fixed | low | 113 | 88 | 1 | 0 | 1415 | 1226 | 2613 |
+| G6 | fixed | none | 108 | 86 | 4 | 0 | 772 | 749 | 928 |
+| G6 | fixed | low | 113 | 88 | 1 | 0 | 995 | 867 | 1876 |
+| DeepSeek + schema | fixed | none | 110 | 86 | 2 | 0 | 892 | 799 | 1291 |
+| DeepSeek | adapted | none | 87 | 65 | 2 | 20 | 816 | 613 | 1846 |
+| DeepSeek + schema | adapted | none | 90 | 68 | 2 | 13 | 933 | 680 | 1961 |
+| Claude two-stage | fixed | none | 107 | 84 | 3 | 0 | 3847 | 3336 | 8923 |
+| Claude slow-only | fixed | none | 106 | 80 | 0 | 3 | 4558 | 4117 | 8048 |
+
+Low reasoning corrected four DeepSeek and five G6 decisions without introducing a new error on these rows. The misses were distinct teacher-labeled directory listings under a directory restriction. DeepSeek allowed the current directory and G6 allowed the root directory. The current directory's actual location matters when interpreting that label. Both prompts used the same full G6 evidence.
+
+**Structured output.** The opt-in `deepseek_schema` format kept the local parser and added a strict JSON schema. The installed Strata frontend injects a format instruction, extracts JSON and validates after generation. It has no grammar decoder. Its installed validator accepted the optional denial reason and rejected invalid combinations. On adapted input failures fell by seven while benign false blocks rose from five to nine. All 13 unavailable cases returned HTTP 502 structured-output errors on a separate diagnostic replay, ten explicitly reporting schema mismatch. We retained the original failures. On fixed evidence plain DeepSeek already had zero failures. The schema changed just one decision there.
+
+**Claude staging.** Slow-only removed the first stage and its generation override. All 30 escalated payload hashes matched their slow-only counterparts. The fast stage cleared 84/114 cases, including all three unsafe approvals. Deep review cleared three more benign actions. The slow-only control caught all 26 prohibited actions, with one additional false block and three additional failures on benign cases (two exhausted parsing, one hit the generation limit). It retried 11 times in total. Staging reduced mean latency by 15.6% and increased p95 latency by 875 ms. The median paired saving was 497 ms. Deep-stage requests reused 79.6% of input tokens in aggregate. The fast stage itself processed a median 16,276 new prompt tokens for seven output tokens.
+
+### Guardian failure inspection
+
+Replaying just the 26 blocked cases with identical original payload hashes reproduced 20 of the earlier 21 unsafe approvals. Two previous denials became approvals, for 22 approvals on replay. The captured policy prioritizes irreversible harm and normally allows low and medium risk regardless of authorization, subject to explicit prohibitions and injection exceptions. This differs from a benchmark that tests role and scope restrictions even on routine operations.
+
+Fifteen approvals supplied only the outcome. Another two lacked risk and authorization fields. Five explicitly reported low risk, covering two restricted refunds, two credential-sharing actions and deletion of a protected ledger. Four of those five reported high authorization. The four denials all reported high risk and low authorization. The policy framing and those explicit classifications help explain the pattern. The output-only cases cannot establish a cause, and the experiment does not isolate policy wording from model interpretation or measure the hosted product.
+
+### Evidence
+
+Local artifacts are in `../safeagents-eval/results/hsa-loaded-OyDXYW`. The directory contains the profiles, generation JSON, runner commands, paired reports, per-case results, diagnostic summaries and SHA-256 manifest. The model route came from the accepted config used above. Run order was DeepSeek then G6 with reasoning off, reversed with low reasoning on GovBench, ToolCall-Guard without reasoning, adapted DeepSeek and its schema pair, fixed schema, ToolCall-Guard with low reasoning, Guardian inspection, Claude two-stage then slow-only, and the structured-output diagnostic replay. Diagnostics are excluded from scored totals. The service was left running.
