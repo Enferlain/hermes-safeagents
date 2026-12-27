@@ -186,7 +186,9 @@ def view(chat, request, owners, *, include_ledger=True):
     visible = chat['visible'] if valid else set()
     rows = [dict(e.arrival, text=e.message.text, proposal=e.message.proposal)
             for e in chat['entries'] if e.message.key in visible]
+    recent_calls = list(chat.get('recent_calls') or ()) if valid else []
     return {'arrivals': rows,
+            'recent_calls': recent_calls,
             'ledger': snapshot(chat['entries'], visible, owners) if include_ledger else [],
             'ledger_truncated': (chat['ledger_truncated'] or not valid) if include_ledger else False,
             'processed': {request[0]: [request[2]]} if valid else {}}

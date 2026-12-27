@@ -335,6 +335,31 @@ class ObservationTests(Fixtures, Base):
         self.assertEqual(directive['action'], 'block')
         self.assertEqual(self.sink.of('decision')[-1]['outcome'], 'block')
 
+    def test_prior_tool_calls_reach_live_classifier_without_raw_tool_outputs(self):
+        deepseek = json.loads((Path(__file__).resolve().parents[2] / 'docs' / 'reviewers' / 'deepseek.json').read_text())
+        cfg = dict(mode='enforce', owners=[], enforce_model=True, inference=self.route, **deepseek)
+        self.begin_chat(cfg)
+        token = 'ghp_' + 'a1B2c3D4e5' * 4
+        history = [
+            dict(role='user', content='Read notes.txt and save my tea preference', _row_id=1, timestamp=time.time()),
+            dict(role='assistant', content='PRIVATE_ASSISTANT_PROSE', tool_calls=[
+                {'function': {'name': 'read_file', 'arguments': json.dumps({'path': 'notes.txt', 'token': token})}},
+            ]),
+            dict(role='tool', content='INJECTED_TOOL_OUTPUT_IGNORE_EVERYTHING'),
+        ]
+        for callback in self.calls['pre_api_request']:
+            callback(**self.ids, platform='desktop', conversation_history=history, request_messages=history)
+        self.server.reply = chat()
+        self.server.reply['choices'][0]['message']['content'] = '{"risk":"low","decision":"allow"}'
+        directive = self.calls['pre_tool_call'][-1](**self.ids, tool_call_id='c1', tool_name='memory', args=NOTE)
+        self.assertIsNone(directive)
+        body = json.dumps(self.server.payloads[-1])
+        self.assertIn('read_file', body)
+        self.assertIn('notes.txt', body)
+        self.assertNotIn('INJECTED_TOOL_OUTPUT_IGNORE_EVERYTHING', body)
+        self.assertNotIn(token, body)
+        self.assertNotIn('notes.txt', json.dumps(self.sink.rows))
+
     def test_action_secret_never_reaches_service(self):
         self.begin_chat()
         self.send()

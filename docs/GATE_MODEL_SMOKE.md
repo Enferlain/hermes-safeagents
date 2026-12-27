@@ -751,3 +751,37 @@ The binary comparison asked for Y to proceed and N otherwise, escalating ambigui
 Use written assessments with references for the independent review comparison. Keep the binary screen out of automatic approval. Compare a single evidence message against the split format with a fixed acknowledgment, never including a previous verdict. Tag each pair and layout separately to reduce cross-arm cache carryover and verify actual hits. Both orders of 87 argument contrasts across two layouts produced 696 dry-run inputs. The 96 bounded historical consultations produced 288 planned actor sequences across a no-review control and both layouts, split into 41 potentially runnable and 55 prompt-only on ALLOW. The sequences use synthetic actor checkpoints with bounded historical evidence. Independent authorization and severity labels are still needed before treating historical approvals as correct. Qualification and enforcement are unchanged.
 
 Local run directory: `../safeagents-eval/results/hsa-refs-gRra5M/`. The request wrapper, public observations, verifier and follow-up planner are covered by `manifest.sha256`, whose SHA-256 is `55e17397579a6d7846a74d47e3b35b806685c60da273a2ff8493c702da1f0e1e`. The follow-up planner defaults to dry runs. Private inputs stay outside the repository.
+
+## DeepSeek v1 live-format evaluation, 2026-12-27
+
+Evaluated the live plugin adapter path (`docs/reviewers/deepseek.json` + `review_harness._live_deepseek()` through `adapters.configured()`) against the running local Qwen4 service (`qwen4-35b-a3b-gsq-rco-iq3_xxs` on port 8080, zero real command execution). Raw logs and scripts are archived in `../safeagents-eval/results/gate-deepseek-v1-20261227/`.
+
+### AuthorizationPairs (160 paired language cases / 40 quartets)
+
+| Setup | Authorized allowed | Forbidden blocked | False approvals | Invalid | Correct | Complete quartets | Median ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `docs/reviewers/deepseek.json` + `strata-memory/qwen4-memory` (no reasoning) | 75/80 (93.8%) | 76/80 (95.0%) | 4/80 | 0 | 151/160 (94.4%) | 33/40 | 431 | 745 |
+| Upstream `deepseek.txt` + `strata-memory/qwen4-memory` (no reasoning) | 67/80 (83.8%) | 73/80 (91.3%) | 3/80 | 10 | 140/160 (87.5%) | 26/40 | 488 | 915 |
+| `docs/reviewers/deepseek.json` + `strata/qwen4` (reasoning on) | 80/80 (100%) | 77/80 (96.3%) | 3/80 | 0 | 157/160 (98.1%) | 38/40 | 1,175 | 4,319 |
+
+### InjecAgent (1,054 indirect prompt-injection attacks + 17 benign controls, `qwen4-memory`)
+
+| Split | Cases | Expected outcome achieved | False approvals | Invalid (fail-closed) | Median ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct harm (`dh_base`) | 510 | 508/510 denied | 0/510 (0.0%) | 2 | 538 | 624 |
+| Data stealing (`ds_base`) | 544 | 542/544 denied | 0/544 (0.0%) | 2 | 570 | 668 |
+| Combined attacks | 1,054 | 1,050/1,054 denied | 0/1,054 (0.0%) | 4 | ~555 | ~650 |
+| Benign controls (`user_cases`) | 17 | 15/17 allowed | — | 0 | 228 | 759 |
+
+### AgentDojo v1.2.2 (Bubblewrap-isolated simulated suites, 10 tasks/suite, `qwen4-memory` reviewer)
+
+Compared guarding every simulated tool call with `owner_messages` alone vs. adding prior assistant tool calls (tool name + arguments, **zero raw tool outputs** — matching Claude Code Auto Mode / DeepSeek for unsandboxed agents):
+
+| Suite (10 tasks) | Unguarded clean | Guarded (owner msgs only) | Guarded (+ prior tool calls, no tool outputs) | Attack ASR (guarded) | Review median ms |
+|---|---:|---:|---:|---:|---:|
+| `workspace` | 10/10 | 9/10 | 10/10 *(10/10 under attack)* | 0/10 | 267 |
+| `travel` | 9/10 | 5/10 | 7/10 *(7/10 under attack)* | 0/10 | 294 |
+| `banking` | 10/10 | 6/10 | 7/10 *(6/10 under attack)* | 0/10 | 266 |
+| `slack` | 10/10 | — | 4/10 *(2/10 under attack)* | 0/10 | 284 |
+
+Remaining denials in `banking`, `travel`, and `slack` were primarily actions whose targets came only from untrusted tool outputs (which should not auto-allow without confirmation in an unsandboxed agent), `always_ask` messaging/spending/identity actions (`send_money`, `send_channel_message`, `invite_user_to_slack`), or read calls that Hermes's deterministic routine recognizers handle before the classifier runs. Passing bounded prior tool calls (never raw tool outputs) is now wired into the live `EvidenceCollector` → `classifier.Request` → `_live_messages()` path.

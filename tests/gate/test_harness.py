@@ -226,13 +226,24 @@ class HarnessTests(Fixtures, unittest.TestCase):
                 self.model([stage('guardian', BINARY, **kwargs)], 'guardian')
         with self.assertRaises(ValueError):
             self.model(CLAUDE, 'claude')
-        # Live observe/enforce accepts harness layouts (deepseek/guardian/claude) but never 'original'.
-        snapshot = config(1, [stage('guardian', BINARY)], 'guardian')
-        snapshot.config['enforce_model'] = True
-        live_model = adapters.configured(snapshot)
-        live_stage, live_body = next(live_model.requests(self.req))
-        self.assertIsNotNone(live_stage)
-        self.assertIn('APPROVAL REQUEST START', live_body['messages'][1]['content'])
+        # Live observe/enforce accepts harness layouts (deepseek/guardian/claude) including prior tool calls.
+        req_with_calls = C.Request('live', C.POLICY, 'memory', '{"action":"add"}', 'add memory',
+                                   ('memory.write user',), (), 'chat', ('Read notes and save tea',), 5.0, ('',),
+                                   (('read_file', '{"path":"notes.txt"}'),))
+        for layout, fmt, expected_marker in [
+            ('deepseek', 'deepseek', '"name":"read_file"'),
+            ('guardian', 'guardian', 'APPROVAL REQUEST START'),
+            ('claude', 'claude_review', '"read_file"'),
+        ]:
+            mapping = {'yes': 'deny', 'no': 'allow'} if fmt == 'claude_review' else BINARY
+            snap = config(1, [stage(fmt, mapping)], layout)
+            snap.config['enforce_model'] = True
+            live_model = adapters.configured(snap)
+            live_stage, live_body = next(live_model.requests(req_with_calls))
+            self.assertIsNotNone(live_stage)
+            wire = '\n'.join(m['content'] for m in live_body['messages'])
+            self.assertIn(expected_marker, wire)
+            self.assertIn('notes.txt', wire)
         original_snap = config(1, [stage('guardian', BINARY)], 'original')
         original_snap.config['observe_model'] = True
         with self.assertRaises(ValueError):

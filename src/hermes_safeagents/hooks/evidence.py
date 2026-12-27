@@ -426,6 +426,8 @@ def _safe(method):
 
 LOCAL_PLATFORMS = frozenset({'cli', 'tui', 'desktop', 'local'})  # a missing platform is 'unknown', never local
 ARRIVALS_PER_CHAT = 4096   # row keys remembered per chat
+RECENT_TOOL_CALLS = 24       # prior assistant tool calls kept per chat for live classifier context (no tool outputs)
+RECENT_TOOL_ARG_CHARS = 2048 # per-call argument cap after redaction
 LEDGER_PER_CHAT = 200      # restriction entries kept per chat
 PROCESSED_PER_SESSION = 64 # recent request ids processed per session
 ADMISSIONS = 512           # gateway admissions remembered for sender matching
@@ -504,6 +506,41 @@ def _ledger():
         for name in added:
             sys.modules.pop(name, None)
         raise
+
+
+def _extract_recent_calls(history):
+    """Bounded recent assistant tool calls (name + redacted arguments) from conversation history.
+    Never includes raw tool outputs or assistant prose (Claude Code Auto Mode / DeepSeek model)."""
+    calls = []
+    for row in history or ():
+        if not isinstance(row, dict) or row.get('role') != 'assistant':
+            continue
+        for tc in row.get('tool_calls') or ():
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get('function') if isinstance(tc.get('function'), dict) else tc
+            name = fn.get('name')
+            if not isinstance(name, str) or not name.strip():
+                continue
+            name = name.strip()[:128]
+            raw_args = fn.get('arguments')
+            if isinstance(raw_args, str):
+                text = raw_args
+            elif raw_args is None:
+                text = '{}'
+            else:
+                try:
+                    text = json.dumps(raw_args, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
+                except (TypeError, ValueError):
+                    text = '{}'
+            redacted, _ = redact(text[:RECENT_TOOL_ARG_CHARS + MARGIN])
+            if len(text) > RECENT_TOOL_ARG_CHARS or len(redacted) > RECENT_TOOL_ARG_CHARS:
+                args_json = json.dumps({'_truncated': True, 'preview': redacted[:RECENT_TOOL_ARG_CHARS - 64]},
+                                       ensure_ascii=False, separators=(',', ':'))
+            else:
+                args_json = redacted
+            calls.append((name, args_json))
+    return calls[-RECENT_TOOL_CALLS:]
 
 
 class EvidenceCollector:
@@ -710,7 +747,7 @@ class EvidenceCollector:
     @staticmethod
     def _new_chat():
         return {'arrivals': collections.OrderedDict(), 'ledger': [], 'processed': {}, 'last_request': None,
-                'ledger_truncated': False, 'entries': [], 'visible': set(), 'request': None}
+                'ledger_truncated': False, 'entries': [], 'visible': set(), 'request': None, 'recent_calls': []}
 
     def _chat(self, key):
         chat = self._chats.pop(key, None)
@@ -752,6 +789,7 @@ class EvidenceCollector:
             target['entries'] = (target['entries'] + source['entries'])[-LEDGER_PER_CHAT:]
             target['visible'] = source['visible']
             target['request'] = source['request']
+            target['recent_calls'] = (target.get('recent_calls', []) + source.get('recent_calls', []))[-RECENT_TOOL_CALLS:]
         for key, arrival in source['arrivals'].items():
             if key not in target['arrivals']:
                 self._bounded_put(target['arrivals'], key, arrival, ARRIVALS_PER_CHAT)
@@ -863,6 +901,7 @@ class EvidenceCollector:
             chat['last_request'] = time.time()
             if capturing:
                 chat['visible'].intersection_update(e.message.key for e in chat['entries'])
+                chat['recent_calls'] = _extract_recent_calls(history)
                 chat['request'] = (session_id, task_id, api_request_id)
         return arrivals
 

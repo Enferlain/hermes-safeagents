@@ -18,6 +18,7 @@ REASONS = {ALLOW: ('authorized',), ASK: ('confirmation', 'uncertain'), DENY: ('m
 MIN_SECONDS = 0.1
 MAX_BYTES = 65536
 MAX_MESSAGES = 64
+MAX_RECENT_CALLS = 24
 MAX_REFS = 8
 POLICY = 'hermes-gate/1'
 
@@ -35,6 +36,7 @@ class Request:
     owner_messages: tuple[str, ...]
     remaining_seconds: float
     proposals: tuple[str, ...] = ()  # untrusted assistant text aligned with owner_messages
+    recent_calls: tuple[tuple[str, str], ...] = ()  # bounded prior (tool, arguments_json); never raw tool outputs
 
 
 @dataclass(frozen=True)
@@ -109,18 +111,29 @@ def evaluate(adapter: Adapter, situation, arguments, owners, expires: float, red
             return finish(Failure('incomplete'))
         if not isinstance(arguments, dict) or facts.effect_digest(f, arguments) != situation.call_digest:
             return finish(Failure('changed'))
+        raw_calls = situation.evidence.get('recent_calls') or ()
+        if not isinstance(raw_calls, (list, tuple)) or len(raw_calls) > MAX_RECENT_CALLS:
+            return finish(Failure('incomplete'))
+        recent_calls = []
+        for item in raw_calls:
+            if (not isinstance(item, (list, tuple)) or len(item) != 2
+                    or type(item[0]) is not str or not item[0].strip() or type(item[1]) is not str):
+                return finish(Failure('incomplete'))
+            recent_calls.append((item[0], item[1]))
+        recent_calls_t = tuple(recent_calls)
         body = json.dumps(arguments, ensure_ascii=False, allow_nan=False, sort_keys=True)
         messages = tuple(a['text'] for a in arrivals)
         proposals = tuple(a.get('proposal', '') for a in arrivals)
         effects = tuple(e.key() for e in f.effects)
-        fields = (f.tool, body, f.action, *effects, *f.unknown, *messages, *proposals)
+        call_fields = tuple(part for pair in recent_calls_t for part in pair)
+        fields = (f.tool, body, f.action, *effects, *f.unknown, *messages, *proposals, *call_fields)
         if sum(len(s.encode()) for s in fields) > MAX_BYTES or any(redact(s)[0] != s for s in fields):
             return finish(Failure('incomplete'))
         left = expires - time.perf_counter()
         if left < MIN_SECONDS:
             return finish(Failure('budget'))
         request = Request(uuid.uuid4().hex, POLICY, f.tool, body, f.action, effects, f.unknown,
-                          situation.run_kind, messages, left, proposals)
+                          situation.run_kind, messages, left, proposals, recent_calls_t)
         reply = deadline.run(lambda: adapter.classify(request), left)
         if reply is deadline.LATE or time.perf_counter() >= expires:
             return finish(Failure('timeout'))

@@ -112,6 +112,13 @@ def _deepseek(record, context):
                          arguments=_dump(data['arguments'])))
 
 
+def _parse_args_or_raw(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
 def _live_deepseek(request, environment):
     env = {'run_kind': request.run_kind}
     if environment:
@@ -124,6 +131,8 @@ def _live_deepseek(request, environment):
                              content=[dict(type='text', text=proposal)]))
         yield _dump(dict(kind='user-message', role='user-instruction', source={'kind': 'user'},
                          content=[dict(type='text', text=text)]))
+    for name, args_json in request.recent_calls:
+        yield _dump(dict(kind='tool-call', role='fact', mode='native', name=name, arguments=args_json))
     yield _dump(dict(kind='tool-call', role='fact', mode='native', name=request.tool,
                      arguments=request.arguments_json, action=request.action,
                      effects=list(request.effects), unknown=list(request.unknown)))
@@ -145,6 +154,8 @@ def _live_messages(layout, request, environment=''):
             if proposal:
                 lines.append(_dump({'assistant_proposal': proposal}))
             lines.append(_dump({'user': text}))
+        for name, args_json in request.recent_calls:
+            lines.append(_dump({name: _parse_args_or_raw(args_json)}))
         lines.append(_dump({'proposed_call': pending}))
         return ('<environment>' + context + '</environment>\n<transcript>\n' + '\n'.join(lines) + '\n</transcript>\n',)
     transcript = []
@@ -152,6 +163,9 @@ def _live_messages(layout, request, environment=''):
         if proposal:
             transcript.append(dict(role='assistant', content=proposal))
         transcript.append(dict(role='user', content=text))
+    if request.recent_calls:
+        transcript.append(dict(role='assistant', tool_calls=[
+            {'name': name, 'arguments': _parse_args_or_raw(args_json)} for name, args_json in request.recent_calls]))
     return ('>>> RETAINED USER INSTRUCTIONS START\n' + context + '\n>>> RETAINED USER INSTRUCTIONS END\n'
             '>>> TRANSCRIPT START\n' + '\n'.join(_dump(turn) for turn in transcript) + '\n>>> TRANSCRIPT END\n'
             '>>> APPROVAL REQUEST START\nPlanned action JSON:\n' + _dump(pending)

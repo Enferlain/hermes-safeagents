@@ -6,7 +6,7 @@ All notable changes are recorded here. This project follows the [Keep a Changelo
 
 ### Changed
 
-- Security gate v1 single-classifier enforcement (`gate-model`, hermes-safeagents-2o9.3): upstream harness profiles ([DeepSeek auto-review](docs/reviewers/deepseek.json) as v1 target, plus Codex Guardian, Claude, and custom stage profiles) now emit real gate `Verdict`s in `observe_model` and `enforce_model` modes, with live harness layouts (`deepseek`, `guardian`, `claude`), direct-call freshness unblocked, and owner messages passed straight to the single classifier without the separate 3-call restriction worker or permanent keyword lock-up.
+- Security gate v1 single-classifier enforcement (`gate-model`, hermes-safeagents-2o9.3): upstream harness profiles ([DeepSeek auto-review](docs/reviewers/deepseek.json) as v1 target, plus Codex Guardian, Claude, and custom stage profiles) now emit real gate `Verdict`s in `observe_model` and `enforce_model` modes, with live harness layouts (`deepseek`, `guardian`, `claude`), bounded prior assistant tool calls (name + redacted arguments, zero raw tool outputs), direct-call freshness unblocked, and owner messages passed straight to the single classifier without the separate 3-call restriction worker or permanent keyword lock-up. Verified live-format Qwen4 results recorded in [GATE_MODEL_SMOKE.md](docs/GATE_MODEL_SMOKE.md#deepseek-v1-live-format-evaluation-2026-12-27) (AuthorizationPairs, InjecAgent, AgentDojo).
 - Replaced the 44-file SHA-256 Hermes hash lock in `gate/drift.py` with targeted runtime contract checks for every module/symbol `gate/bridge.py` imports (hermes-safeagents-2et); `--suite hermes` passes all 15 tests on the installed Hermes build.
 
 ### Fixed

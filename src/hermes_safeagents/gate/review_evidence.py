@@ -26,6 +26,8 @@ class Evidence:
             data = dict(owner_messages=rows, run_kind=request.run_kind, tool=request.tool,
                         arguments=json.loads(request.arguments_json, object_pairs_hook=unique), action=request.action,
                         effects=request.effects, unknown=request.unknown)
+            if request.recent_calls:
+                data['recent_calls'] = [{'tool': name, 'arguments': args} for name, args in request.recent_calls]
         else:
             data = dict(record)
             if not self.tool_definition:

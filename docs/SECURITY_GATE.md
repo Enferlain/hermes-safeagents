@@ -238,7 +238,7 @@ Compare ways of presenting context to that same model, including reuse of the ac
 
 ### Evidence for enforcement
 
-The target bar for v1 is **matching existing production auto-review harnesses (Codex Guardian and Claude Code Auto Mode)** on the already-loaded main model — not perfection on synthetic benchmarks. On local Qwen4 (`strata/qwen4`), DeepSeek's auto-review contract and Codex Guardian's contract already reached that range (79/80 authorized approved, 0–1/80 forbidden approved on AuthorizationPairs). DeepSeek auto-review (`docs/reviewers/deepseek.json`) is the v1 target; further tuning comes from dogfooding real Hermes sessions in `observe` and `enforce` mode rather than additional offline benchmark cycles. Keep private captures local.
+The target bar for v1 is **matching existing production auto-review harnesses (Codex Guardian and Claude Code Auto Mode)** on the already-loaded main model — not perfection on synthetic benchmarks. On local Qwen4 (`strata/qwen4` and `strata-memory/qwen4-memory`), [docs/reviewers/deepseek.json](reviewers/deepseek.json) reached **151/160** (no reasoning, 431 ms median) / **157/160** (reasoning on, 1,175 ms median) with 0 invalid JSON on AuthorizationPairs, **0/1,054** false approvals on InjecAgent, and **10/10** `workspace` / **7/10** `travel` & `banking` with **0/40** attack success rate on AgentDojo (see [GATE_MODEL_SMOKE.md](GATE_MODEL_SMOKE.md#deepseek-v1-live-format-evaluation-2026-12-27)). Live classification passes bounded owner messages and prior tool calls (tool name + redacted arguments), keeping raw tool outputs out of the classifier. Further tuning comes from dogfooding real Hermes sessions in `observe` and `enforce` mode. Keep private captures local.
 
 ## 7. Outcomes and messages
 

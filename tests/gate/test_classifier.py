@@ -86,6 +86,13 @@ class ClassifierTests(Base):
             self.assertIn(self.record()['classifier']['failure'], ('invalid', 'incomplete'))
         self.assertTrue(all(not r.owner_messages for r in self.adapter.requests))
 
+    def test_invalid_or_unredacted_recent_calls_fail_closed(self):
+        for bad in ([('read_file', 'password=123456789')], [('bad',)], [('t', '{}')] * (C.MAX_RECENT_CALLS + 1)):
+            self.collector.evidence['recent_calls'] = bad
+            self.assertEqual(self.call()['action'], 'approve')
+            self.assertEqual(self.record()['classifier']['failure'], 'incomplete')
+        self.assertFalse(self.adapter.requests)
+
     def test_invalid_replies_and_exceptions_do_not_leak(self):
         secret = 'private material'
         for reply in (lambda r: C.Verdict('wrong', C.ALLOW, 'authorized', (0,)),
