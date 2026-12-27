@@ -200,10 +200,11 @@ class FreshnessTests(Base):
         self.gate.store.add_grant(A.session_grant(A.Scope('chat-1', 's1', True), F.Effect('memory.write', 'user'),
                                                   'g1', 0.0))
 
-    def test_pending_steer_or_unknown_withholds_grants(self):
-        for pending in (True, None):
-            with self.subTest(pending=pending), mock.patch.object(B, 'pending_owner_input', return_value=pending):
-                self.assertEqual(self.call()['action'], 'approve')
+    def test_pending_steer_withholds_grants_while_direct_none_allows(self):
+        with mock.patch.object(B, 'pending_owner_input', return_value=True):
+            self.assertEqual(self.call()['action'], 'approve')
+        with mock.patch.object(B, 'pending_owner_input', return_value=None):
+            self.assertIsNone(self.call())
 
     def test_unprocessed_request_withholds_grants(self):
         self.assertEqual(self.call(api_request_id='r9')['action'], 'approve')

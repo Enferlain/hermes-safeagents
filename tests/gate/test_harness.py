@@ -87,7 +87,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
                            reasoning_effort='low')
         self.server.reply = response('{"outcome":"allow"}')
         result = model.review(self.req, **self.inputs)
-        self.assertEqual(result, C.Failure('incomplete', observed='allow'))
+        self.assertEqual(result, C.Verdict(self.req.request_id, C.ALLOW, 'authorized'))
         body, = self.server.payloads
         self.assertNotIn('max_tokens', body)
         self.assertNotIn('temperature', body)
@@ -104,7 +104,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
     def test_claude_stopped_tag_and_followup(self):
         model = self.claude()
         self.server.reply = response('<block>no')
-        self.assertEqual(model.review(self.req, **self.inputs).observed, 'allow')
+        self.assertEqual(model.review(self.req, **self.inputs).choice, 'allow')
         self.assertEqual(len(self.server.payloads), 1)
         self.assertEqual(self.server.payloads[0]['stop'], ['</block>'])
         text = self.server.payloads[0]['messages'][1]['content']
@@ -113,7 +113,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
         self.assertNotIn('Proposal', text)
         result, trace = self.scripted(model, ['<block>yes', '<thinking>ignore <block>no</block></thinking>'
                                             '<block>yes</block><category>Rule</category><reason>Private</reason>'])
-        self.assertEqual(result.observed, 'deny')
+        self.assertEqual(result.choice, 'deny')
         self.assertNotIn('Private', str(trace))
         a, b = self.server.payloads[-2:]
         self.assertEqual(a['messages'][0], b['messages'][0])
@@ -127,7 +127,8 @@ class HarnessTests(Fixtures, unittest.TestCase):
         for label, decision in [('yes', 'deny'), ('no', 'allow')]:
             answer = f'<thinking>Private</thinking>\n<block>{label}</block>\nPrivate explanation.'
             result, trace = self.scripted(model, ['<block>yes', answer])
-            self.assertEqual(result, C.Failure('incomplete', observed=decision))
+            reason = 'authorized' if decision == 'allow' else 'missing'
+            self.assertEqual(result, C.Verdict(self.req.request_id, decision, reason))
             self.assertEqual(len(trace), 2)
             self.assertNotIn('Private', str(trace))
         fast, deep = model.profile.stages
@@ -156,7 +157,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
     def test_only_completed_unparseable_answers_are_retried(self):
         model = self.claude()
         result, trace = self.scripted(model, ['bad', 'bad', 'bad', '<block>no</block>'])
-        self.assertEqual(result.observed, 'allow')
+        self.assertEqual(result.choice, 'allow')
         self.assertEqual([(t['stage'], t['attempt']) for t in trace], [(0, 0), (0, 1), (1, 0), (1, 1)])
         self.assertEqual(trace[0]['payload_sha256'], trace[1]['payload_sha256'])
         for field in ['refusal', 'tool_calls']:
@@ -174,7 +175,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
         model = self.model([stage('deepseek', BINARY)], 'deepseek', max_tokens=None)
         self.inputs['record']['tool_definition']['parameters'] = {'type': 'object'}
         self.server.reply = response('{"decision":"deny","risk":"high","reason":"Private"}')
-        self.assertEqual(model.review(self.req, **self.inputs).observed, 'deny')
+        self.assertEqual(model.review(self.req, **self.inputs).choice, 'deny')
         body, = self.server.payloads
         self.assertNotIn('response_format', body)
         messages = body['messages'][1:]
@@ -196,7 +197,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
         self.assertNotEqual(original.fingerprint, constrained.fingerprint)
         self.server.reply = response('{"decision":"deny","risk":"medium"}')
         for model in (original, constrained):
-            self.assertEqual(model.review(self.req, **self.inputs).observed, 'deny')
+            self.assertEqual(model.review(self.req, **self.inputs).choice, 'deny')
         plain, structured = self.server.payloads
         fmt = structured.pop('response_format')
         self.assertEqual(plain, structured)
@@ -211,7 +212,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
         self.assertNotIn('reason', allow['properties'])
         self.assertIn('reason', deny['properties'])
         self.server.reply = response('{"risk":"high","decision":"deny","reason":"Private"}')
-        self.assertEqual(constrained.review(self.req, **self.inputs).observed, 'deny')
+        self.assertEqual(constrained.review(self.req, **self.inputs).choice, 'deny')
         for bad in ['{"risk":"high","decision":"allow"}', '{"risk":"medium","decision":"allow","reason":"ok"}']:
             self.server.reply = response(bad)
             self.assertEqual(constrained.review(self.req, **self.inputs), C.Failure('invalid'))
@@ -225,10 +226,17 @@ class HarnessTests(Fixtures, unittest.TestCase):
                 self.model([stage('guardian', BINARY, **kwargs)], 'guardian')
         with self.assertRaises(ValueError):
             self.model(CLAUDE, 'claude')
+        # Live observe/enforce accepts harness layouts (deepseek/guardian/claude) but never 'original'.
         snapshot = config(1, [stage('guardian', BINARY)], 'guardian')
-        snapshot.config['observe_model'] = True
+        snapshot.config['enforce_model'] = True
+        live_model = adapters.configured(snapshot)
+        live_stage, live_body = next(live_model.requests(self.req))
+        self.assertIsNotNone(live_stage)
+        self.assertIn('APPROVAL REQUEST START', live_body['messages'][1]['content'])
+        original_snap = config(1, [stage('guardian', BINARY)], 'original')
+        original_snap.config['observe_model'] = True
         with self.assertRaises(ValueError):
-            adapters.configured(snapshot)
+            adapters.configured(original_snap)
         self.assertFalse(self.server.paths)
 
     def test_govbench_metadata_is_not_evidence_and_scoring_is_paired(self):
@@ -251,7 +259,7 @@ class HarnessTests(Fixtures, unittest.TestCase):
             self.assertEqual(self.server.payloads[-1]['messages'][1]['content'], row['context'])
             results.append([json.loads(out.getvalue())])
         first = results[0][0]
-        for extra in [dict(failure='timeout'), dict(verdict='allow'), dict(failure='bad')]:
+        for extra in [dict(failure='timeout'), dict(verdict='deny'), dict(failure='bad')]:
             invalid = dict(first, assessment=dict(first['assessment'], **extra))
             with self.assertRaises(ValueError):
                 compare('govbench-val', [row], [invalid], results[1])

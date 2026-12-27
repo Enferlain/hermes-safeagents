@@ -269,23 +269,23 @@ class ObservationTests(Fixtures, Base):
         self.assertEqual((row['mode'], row['directive']), ('observe', ''))
         return row
 
-    def begin_chat(self, reading='none'):
-        self.store.write('config', self.config)
+    def begin_chat(self, config=None):
+        self.store.write('config', config or self.config)
         self.server.props = {'data': [{'id': 'fixture'}]}
         self.server.reply = chat()
-        self.server.reply['choices'][0]['message']['content'] = json.dumps({'choice': reading})
         self.start()
-        self.assertIsNotNone(self.worker)
+        self.assertIsNone(self.worker)
+        self.assertTrue(self.collector.capture_messages)
 
-    def test_registered_chat_observes_without_authorizing_stale_calls(self):
+    def test_registered_chat_observes_and_withholds_stale_steer(self):
         self.begin_chat()
         self.send()
         self.server.reply = chat()
-        with mock.patch.object(B, 'pending_owner_input', return_value=None):
+        with mock.patch.object(B, 'pending_owner_input', return_value=True):
             row = self.observe_call()
         self.assertEqual(row['classifier']['verdict'], 'allow')
         self.assertEqual(row['fallback'], 'stale')
-        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'] * 2)
+        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'])
         self.assertIn('Save my preference', self.server.payloads[-1]['messages'][1]['content'])
         self.assertNotIn('Save my preference', json.dumps(self.sink.rows))
         self.telemetry.append_evidence.assert_not_called()
@@ -299,35 +299,48 @@ class ObservationTests(Fixtures, Base):
         msg['content'] = json.dumps(dict(json.loads(msg['content']), assessment='SENSITIVE_JUSTIFICATION'))
         self.assertEqual(self.observe_call()['classifier']['verdict'], 'allow')
         self.assertIn('Custom rubric', self.server.payloads[-1]['messages'][0]['content'])
-        self.assertNotIn('Custom rubric', self.server.payloads[0]['messages'][0]['content'])
         self.assertNotIn('SENSITIVE_JUSTIFICATION', json.dumps(self.sink.rows))
         self.store.write('config', dict(self.config, reviewer={'instructions': 'new'}))
         before = list(self.server.paths)
         self.observe_call()
         self.assertEqual(self.server.paths, before)
 
-    def test_native_labels_are_observed_without_forging_authority(self):
+    def test_staged_profile_produces_verdict_in_observe_and_enforce(self):
         stage = dict(instructions='Return one label.', format='label', mapping={'YES': 'allow', 'NO': 'deny'})
         self.config.update(reviewer=dict(stages=[stage]), evidence=dict(format='jsonl'))
         self.begin_chat()
         self.send()
         self.server.reply = chat()
         self.server.reply['choices'][0]['message']['content'] = 'YES'
-        result = self.observe_call()['classifier']
-        self.assertEqual((result['observed'], result['failure']), ('allow', 'incomplete'))
-        self.assertNotIn('refs', result)
-        self.assertNotIn('verdict', result)
+        row = self.observe_call()
+        self.assertEqual((row['classifier']['verdict'], row['outcome']), ('allow', 'run'))
         body = self.server.payloads[-1]
         self.assertNotIn('response_format', body)
         self.assertEqual(body['messages'][0]['content'], stage['instructions'])
         self.assertIn('Save my preference', body['messages'][1]['content'])
+
+    def test_deepseek_profile_enforces_in_enforce_model_mode(self):
+        deepseek = json.loads((Path(__file__).resolve().parents[2] / 'docs' / 'reviewers' / 'deepseek.json').read_text())
+        cfg = dict(mode='enforce', owners=[], enforce_model=True, inference=self.route, **deepseek)
+        self.begin_chat(cfg)
+        self.send('Save my tea preference')
+        self.server.reply = chat()
+        self.server.reply['choices'][0]['message']['content'] = '{"risk":"low","decision":"allow"}'
+        directive = self.calls['pre_tool_call'][-1](**self.ids, tool_call_id='c1', tool_name='memory', args=NOTE)
+        self.assertIsNone(directive)
+        self.assertEqual(self.sink.of('decision')[-1]['outcome'], 'run')
+        self.server.reply['choices'][0]['message']['content'] = '{"risk":"high","decision":"deny","reason":"not asked"}'
+        directive = self.calls['pre_tool_call'][-1](**self.ids, tool_call_id='c2', tool_name='memory',
+                                                    args=dict(NOTE, content='coffee'))
+        self.assertEqual(directive['action'], 'block')
+        self.assertEqual(self.sink.of('decision')[-1]['outcome'], 'block')
 
     def test_action_secret_never_reaches_service(self):
         self.begin_chat()
         self.send()
         row = self.observe_call(dict(NOTE, content='token=notasecret123456'))
         self.assertEqual(row['classifier']['failure'], 'incomplete')
-        self.assertEqual(len(self.server.payloads), 1)
+        self.assertEqual(len(self.server.payloads), 0)
 
     def test_allow_is_only_recorded(self):
         self.begin_chat()
@@ -337,55 +350,49 @@ class ObservationTests(Fixtures, Base):
         self.assertEqual((row['classifier']['verdict'], row['outcome']), ('allow', 'run'))
         self.assertFalse(self.store.load().grants)
 
-
-    def test_native_decision_and_restriction_share_the_pin(self):
+    def test_native_decision_uses_pin_in_single_classifier_mode(self):
         pin = dict(model_path='fixture.gguf', build='test-build', context=8192)
         route = dict(self.route, interface='decision', llama_cpp=pin)
         self.store.write('config', dict(self.config, inference=route))
         self.start()
-        self.server.reply = {'model': 'fixture', 'answers': {'reading': choice('none', M.KINDS)}}
         self.send()
         self.server.reply = native('block')
         self.assertEqual(self.observe_call()['classifier']['verdict'], 'deny')
-        self.assertEqual(self.server.paths, ['/props', '/v1/systemone'] * 2)
+        self.assertEqual(self.server.paths, ['/props', '/v1/systemone'])
 
-    def test_restriction_precedes_action_classifier(self):
-        self.begin_chat('prohibited')
-        self.send('Never save this')
-        self.server.reply['choices'][0]['message']['content'] = '{"choice":"applies"}'
-        row = self.observe_call()
-        self.assertEqual(row['outcome'], 'block')
-        self.assertNotIn('classifier', row)
-        self.assertEqual(len(self.server.payloads), 2)
-
-    def test_identity_failure_keeps_message_pending(self):
+    def test_identity_failure_falls_back_to_prompt(self):
         self.begin_chat()
         self.server.props = {'data': []}
         self.send()
-        self.assertEqual(self.observe_call()['fallback'], 'restriction-pending')
+        row = self.observe_call()
+        self.assertEqual(row['classifier']['failure'], 'identity')
+        self.assertEqual(row['outcome'], 'prompt')
         self.assertEqual(self.server.paths, ['/v1/models'])
 
     def test_sensitive_message_is_never_sent(self):
         self.begin_chat()
         self.send('password=notarealpassword1234')
-        self.assertEqual(self.observe_call()['fallback'], 'restriction-pending')
+        row = self.observe_call()
+        self.assertEqual(row['outcome'], 'prompt')
         self.assertFalse(self.server.paths)
 
     def test_probe_config_alone_never_enables_observation(self):
         self.store.write('config', dict(mode='observe', inference=self.route))
         self.start()
         self.assertIsNone(self.worker)
+        self.assertFalse(self.collector.capture_messages)
         self.send()
         self.assertEqual(self.observe_call()['fallback'], 'model-unavailable')
         self.assertFalse(self.server.paths)
 
     def test_flag_is_strict_and_requires_a_route(self):
         for bad in [dict(self.config, observe_model=1), dict(self.config, observe_model='true'),
-                    dict(mode='observe', observe_model=True)]:
+                    dict(self.config, enforce_model=1), dict(mode='observe', observe_model=True),
+                    dict(mode='enforce', enforce_model=True)]:
             with self.assertRaises(ValueError):
                 self.store.write('config', bad)
 
-    def test_no_model_registration_in_enforce_or_off(self):
+    def test_no_model_registration_without_explicit_flag(self):
         for mode in ('enforce', 'off'):
             self.store.write('config', dict(self.config, mode=mode))
             collector = EV.EvidenceCollector(mock.Mock())
@@ -401,74 +408,15 @@ class ObservationTests(Fixtures, Base):
         (self.root / 'config.json').write_text(json.dumps(self.config))
         self.start()
         self.send()
-        self.assertIsNone(self.worker)
+        self.assertFalse(self.collector.capture_messages)
         self.assertFalse(self.server.paths)
 
-    def test_registration_failure_starts_no_worker(self):
-        self.store.write('config', self.config)
-        ctx = mock.Mock()
-        ctx.register_hook.side_effect = [None, None, RuntimeError('interrupted')]
-        with mock.patch.object(M.ledger, 'Worker') as worker, self.assertRaises(RuntimeError):
-            H.register(ctx, self.sink, EV.EvidenceCollector(mock.Mock()), EV.redact, self.root)
-        worker.assert_not_called()
-
-    def test_inherited_observer_avoids_parent_queue_and_route(self):
-        self.begin_chat()
-        with (mock.patch.object(os, 'getpid', return_value=-1),
-              mock.patch.object(self.worker._queue, 'put_nowait') as enqueue):
-            self.worker.submit(None, [])
-            enqueue.assert_not_called()
-            self.assertEqual(self.worker.reader.model.classify(REQUEST), C.Failure('unavailable'))
-            self.worker.close()
-        self.assertFalse(self.worker._closed.is_set())
-        self.assertFalse(self.server.paths)
-
-    def test_revocation_stops_action_after_restrictions_were_read(self):
+    def test_revocation_stops_action_classifier(self):
         self.begin_chat()
         self.send()
         self.store.write('config', dict(self.config, observe_model=False))
         self.assertEqual(self.observe_call()['fallback'], 'classifier-unavailable')
-        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'])
-
-    def test_close_during_identity_probe_prevents_evidence_post(self):
-        self.begin_chat()
-        read = M._read
-
-        def shutdown(connection):
-            reply = read(connection)
-            self.worker.close()
-            return reply
-
-        with mock.patch.object(M, '_read', side_effect=shutdown):
-            self.send()
-        self.assertEqual(self.server.paths, ['/v1/models'])
-        self.assertEqual(self.worker.reader.counts(), {'failure-unavailable': 1})
-
-    def test_close_during_read_prevents_follow_up_lift(self):
-        self.begin_chat()
-        ledger = M.ledger
-        earlier = ledger.Entry(ledger.Message('a', 'Never save', '', 1, 's1'), {},
-                               ledger.Reading('prohibited', ()))
-        later = ledger.Entry(ledger.Message('b', 'Save it', '', 2, 's1'),
-                             dict(historical=False, injected=None, unverified=False))
-
-        def shutdown(reader, message):
-            self.worker.close()
-            return 'none'
-
-        with mock.patch.object(M.RestrictionReader, 'restriction', shutdown):
-            self.worker.submit(later, [earlier])
-            self.worker._thread.join(timeout=3)
-        self.assertFalse(self.worker._thread.is_alive())
-        self.assertIsNone(later.result)
-        self.assertFalse(self.server.paths)
-
-    def test_revocation_stops_background_requests(self):
-        self.begin_chat()
-        self.store.write('config', dict(self.config, observe_model=False))
-        self.send()
-        self.assertEqual(self.observe_call()['fallback'], 'restriction-pending')
-        self.assertFalse(self.server.paths)
+        self.assertEqual(self.server.paths, [])
 
     def test_removed_store_contents_cannot_leave_permission_in_memory(self):
         self.begin_chat()
@@ -476,7 +424,7 @@ class ObservationTests(Fixtures, Base):
         for name in (*S.FILES.values(), S.DIGESTS, S.KEY):
             (self.root / name).unlink()
         self.assertEqual(self.observe_call()['classifier']['failure'], 'unavailable')
-        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'])
+        self.assertEqual(self.server.paths, [])
 
     def test_route_change_during_preflight_cancels_post(self):
         self.begin_chat()
@@ -490,12 +438,12 @@ class ObservationTests(Fixtures, Base):
 
         with mock.patch.object(M, '_read', side_effect=switch):
             self.assertEqual(self.observe_call()['classifier']['failure'], 'changed')
-        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions', '/v1/models'])
+        self.assertEqual(self.server.paths, ['/v1/models'])
 
-    def test_switch_to_enforce_cannot_reuse_model_ledger(self):
+    def test_switch_to_enforce_from_observe_model_requires_restart(self):
         self.begin_chat()
         self.send()
         self.store.write('config', dict(self.config, mode='enforce'))
         directive = self.calls['pre_tool_call'][-1](**self.ids, tool_call_id='c2', tool_name='memory', args=NOTE)
         self.assertEqual(directive['action'], 'block')
-        self.assertEqual(len(self.server.payloads), 1)
+        self.assertEqual(len(self.server.payloads), 0)

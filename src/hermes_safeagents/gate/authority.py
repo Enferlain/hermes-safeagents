@@ -35,9 +35,10 @@ def owner_messages(evidence: dict, owners: frozenset) -> list:
 
 
 def is_fresh(evidence: dict, session_id: str, api_request_id: str, pending_input) -> bool:
-    """Authority is current only when this call's own request was processed and no owner input is
-    queued but undelivered. ``pending_input`` of ``None`` (cannot tell) is not fresh."""
-    if not api_request_id or pending_input is not False:
+    """Authority is current when this call's own request was processed and no owner input is known to
+    be queued undelivered. ``pending_input is True`` invalidates freshness; ``None`` (direct calls
+    where Hermes does not bind steer state) relies on the processed request id."""
+    if not api_request_id or pending_input is True:
         return False
     return api_request_id in (evidence.get('processed') or {}).get(session_id, ())
 

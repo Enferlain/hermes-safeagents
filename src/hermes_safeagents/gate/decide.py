@@ -276,7 +276,7 @@ def _apply_assessment(situation, memory, pointer):
         return _prompt(situation, 'fallback', 'cannot confirm current permission', pointer, fallback='stale')
     if situation.facts.unknown or not situation.facts.recognized:
         return _prompt(situation, 'fallback', 'unresolved effects', pointer, fallback='unknown-effects')
-    if result.choice != C.ALLOW or not result.refs:
+    if result.choice != C.ALLOW:
         return _prompt(situation, 'fallback', 'missing permission evidence', pointer, fallback='incomplete')
     return Decision(RUN, reason='authorized by the owner', decided_by=pointer)
 

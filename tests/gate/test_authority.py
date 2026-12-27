@@ -44,9 +44,9 @@ class FreshnessTests(unittest.TestCase):
     def test_processed_and_nothing_pending(self):
         self.assertTrue(A.is_fresh(self.evidence, 's1', 'r2', False))
 
-    def test_steer_pending_or_unknown_is_not_fresh(self):
+    def test_steer_pending_is_not_fresh_and_direct_none_relies_on_request_id(self):
         self.assertFalse(A.is_fresh(self.evidence, 's1', 'r2', True))
-        self.assertFalse(A.is_fresh(self.evidence, 's1', 'r2', None))
+        self.assertTrue(A.is_fresh(self.evidence, 's1', 'r2', None))
 
     def test_unprocessed_request_is_not_fresh(self):
         self.assertFalse(A.is_fresh(self.evidence, 's1', 'r3', False))

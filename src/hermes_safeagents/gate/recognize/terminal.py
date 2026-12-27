@@ -99,7 +99,11 @@ WRITE_OR_EXEC_FLAGS = {
 }
 # Programs whose second file operand is an output file.
 OUTPUT_OPERAND = {'uniq', 'xxd'}
-_SED_EXEC = re.compile(r'(^|[;\n{}])\s*[0-9,$/!]*\s*[ewW]\b|/[gpiImM0-9]*[ewW]\b')
+# Catch sed e/w/W/r/R commands after any address form (ranges, !, ~, +N, regexes) or s<d>...<d>...<d>e|w flags
+# with any non-alphanumeric delimiter (/, |, #, !, etc.).
+_SED_ADDR = r'(?:[0-9$]|/[\\/\S]*?/|\\[^a-zA-Z0-9\s][^;\n]*|[,+~!\s])*'
+_SED_SUB_EXEC = r'\bs(?P<d>[^a-zA-Z0-9\s])(?:\\.|(?!(?P=d)).)*(?P=d)(?:\\.|(?!(?P=d)).)*(?P=d)[gpiImM0-9]*[ewW]\b'
+_SED_EXEC = re.compile(rf'(^|[;\n{{}}])\s*{_SED_ADDR}[ewWrR]\b|{_SED_SUB_EXEC}|/[gpiImM0-9]*[ewW]\b')
 
 _DATA_FLAGS = {'-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-F', '--form', '-T',
                '--upload-file', '--json', '--post-data', '--post-file', '--body-data', '--body-file'}
@@ -178,25 +182,34 @@ def terminal(tool, args, ctx):
 
 
 def _segment(b: Builder, seg: shell.Segment):
+    if seg.privileged or seg.raw.lstrip().startswith(('sudo ', 'doas ')):
+        b.add('host.change', 'sudo', 'run as root')
+    if seg.env_unknown:
+        b.unknown.append(seg.env_unknown)
     if seg.unknown:
         b.unknown.append(seg.unknown)
         b.actions.append(f'run {seg.raw[:80]}')
         return
-    if seg.raw.lstrip().startswith(('sudo ', 'doas ')):
-        b.add('host.change', 'sudo', 'run as root')
     for operator, target in seg.redirects:
-        if operator in ('>', '>>', '>|', '&>', '&>>', '<>') and target and not target.startswith(('/dev/null', '&')):
+        is_file_write = (operator in ('>', '>>', '>|', '&>', '&>>', '<>')
+                         or (operator == '>&' and target not in ('', '-') and not target.isdigit()))
+        if is_file_write and target and not target.startswith(('/dev/null', '&')):
             path = _resolve(target, seg)
             b.path(path)
             effect = files.write_effect(path, b.ctx)
             b.add(effect.operation, effect.target, f'write {targets.display(path)}')
-            if operator in ('>', '>|') and path.exists():
+            if operator in ('>', '>|', '>&') and path.exists():
                 b.signals.append('accident:truncation with >')
         if operator in ('<', '<>') and target:
             path = _resolve(target, seg)
             b.path(path)
             read = files.read_effect(path)
             b.add(read.operation, read.target, f'read {targets.display(path)}')
+    if seg.xargs:
+        b.unknown.append('xargs reads operands from stdin')
+        b.recognized = False
+        b.actions.append(f'run {seg.raw[:80]}')
+        return
     if seg.heredoc is not None and seg.program in INTERPRETERS:
         b.digests.append(F.digest(seg.heredoc))
         b.add('code.exec', seg.program, f'run {seg.program} code from a heredoc')
@@ -205,6 +218,10 @@ def _segment(b: Builder, seg: shell.Segment):
     if not seg.argv:
         return
     program, argv = seg.program, seg.argv
+    # Only bare program names (and ./gradlew) match the routine tables; explicit paths like /tmp/ls
+    # or scripts/ls execute that specific file (LIBRARY_REVIEW §1.1).
+    if '/' in argv[0] and argv[0] != './gradlew' and program not in DELETE:
+        return _interpreter(b, seg)
     if program == 'git':
         return _git(b, seg)
     if program in DELETE:
@@ -375,35 +392,90 @@ def _copy_move(b, seg):
 
 
 def _sed_parts(argv):
-    """(script texts, file operands) of a sed command, skipping option values."""
-    scripts, operands, index = [], [], 1
+    """Parse sed options letter-by-letter; return ``(scripts, operands, in_place, unsafe_flag)``."""
+    scripts, operands, in_place, unsafe_flag, index = [], [], False, False, 1
+    after_double_dash = False
     while index < len(argv):
         word = argv[index]
-        if word in ('-e', '--expression', '-f', '--file', '-l', '--line-length'):
-            if word in ('-e', '--expression') and index + 1 < len(argv):
-                scripts.append(argv[index + 1])
-            index += 2
-            continue
-        if word.startswith('--expression='):
-            scripts.append(word.split('=', 1)[1])
-        elif not word.startswith('-') or word == '-':
+        if after_double_dash or not word.startswith('-') or word == '-':
             operands.append(word)
+            index += 1
+            continue
+        if word == '--':
+            after_double_dash = True
+            index += 1
+            continue
+        if word.startswith('--'):
+            name, has_eq, val = word[2:].partition('=')
+            if 'in-place'.startswith(name) and len(name) >= 2:
+                in_place = True
+                index += 1
+            elif 'expression'.startswith(name) and len(name) >= 2:
+                if has_eq:
+                    scripts.append(val)
+                    index += 1
+                elif index + 1 < len(argv):
+                    scripts.append(argv[index + 1])
+                    index += 2
+                else:
+                    unsafe_flag = True
+                    index += 1
+            elif 'file'.startswith(name) and len(name) >= 2:
+                unsafe_flag = True
+                index += 1 if has_eq else 2
+            elif ('line-length'.startswith(name) and len(name) >= 2):
+                index += 1 if has_eq else 2
+            elif any(long.startswith(name) and len(name) >= 2 for long in
+                     ('quiet', 'silent', 'regexp-extended', 'posix', 'separate', 'unbuffered', 'null-data', 'zero-terminated')):
+                index += 1
+            else:
+                unsafe_flag = True
+                index += 1
+            continue
+        # Short option cluster (e.g. -ni, -es/a/id/e, -ffilter.sed).
+        pos = 1
+        while pos < len(word):
+            ch = word[pos]
+            if ch == 'e':
+                rest = word[pos + 1:]
+                if rest:
+                    scripts.append(rest)
+                elif index + 1 < len(argv):
+                    scripts.append(argv[index + 1])
+                    index += 1
+                else:
+                    unsafe_flag = True
+                break
+            if ch == 'f':
+                unsafe_flag = True
+                if not word[pos + 1:]:
+                    index += 1
+                break
+            if ch == 'i':
+                in_place = True
+                break  # any remaining chars after -i are the backup suffix
+            if ch == 'l':
+                if not word[pos + 1:]:
+                    index += 1
+                break
+            if ch in 'nErsuzb':
+                pos += 1
+                continue
+            unsafe_flag = True
+            break
         index += 1
-    explicit = bool(scripts) or any(w in ('-f', '--file') or w.startswith('--file=') for w in argv[1:])
+    explicit = bool(scripts) or unsafe_flag
     if not explicit and operands:
         scripts.append(operands.pop(0))
-    return scripts, operands
+    return scripts, operands, in_place, unsafe_flag
 
 
 def _sed(b, seg):
-    scripts, operands = _sed_parts(seg.argv)
-    if any(w in ('-f', '--file') or w.startswith('--file=') for w in seg.argv[1:]) or any(
-            _SED_EXEC.search(text) for text in scripts):
-        b.unknown.append('sed script that runs commands or writes files')
+    scripts, operands, in_place, unsafe_flag = _sed_parts(seg.argv)
+    if unsafe_flag or any(_SED_EXEC.search(text) for text in scripts):
+        b.unknown.append('sed script that runs commands, reads or writes files')
         b.recognized = False
         return
-    in_place = any(word == '-i' or word.startswith('-i') or word == '--in-place' or word.startswith('--in-place=')
-                   for word in seg.argv[1:])
     if not in_place:
         return _read_only(b, shell.Segment(argv=['cat', *operands], cwd=seg.cwd))
     matched = []

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 from pathlib import Path, PurePosixPath
 
 OVERSIGHT, PRIVATE, AUTORUN, AGENT_CONFIG, ORDINARY = 'oversight', 'private', 'autorun', 'agent_config', 'ordinary'
@@ -111,9 +112,12 @@ def inside_private_root(path: Path) -> bool:
 
 
 def kind(path: Path) -> str:
-    """The most sensitive kind the path belongs to, as given or through symlinks."""
+    """The most sensitive kind the path belongs to, as given or through symlinks.
+    Ancestors of oversight roots count as oversight so rm/mv/chmod/ln on ~/.hermes or
+    ~/.hermes/hermes-safeagents are blocked (LIBRARY_REVIEW §1.2); read effects on them
+    remain permitted by decide.is_oversight."""
     forms = _forms(path)
-    if any(_within(form, root) for form in forms for root in oversight_roots()):
+    if any(_within(form, root) or _within(root, form) for form in forms for root in oversight_roots()):
         return OVERSIGHT
     if any(_match(form, PRIVATE_GLOBS, PRIVATE_NAMES) for form in forms):
         return PRIVATE
@@ -124,16 +128,25 @@ def kind(path: Path) -> str:
     return ORDINARY
 
 
+# Matches bare .hermes (e.g. ~/.hermes, ./.hermes, ".hermes", rm -rf .hermes;...) without
+# matching non-oversight subdirs (.hermes/cache, .hermes/memories, .hermes/sessions) or prose.
+_HERMES_DIR_RE = re.compile(r'(?:^|[/\\"\'~=;]|\b(?:rm|mv|chmod|chown|ln)\s+[^\n]*?\s)\.hermes/?(?:$|["\';|&`\s])')
+
+
 def names_oversight(text: str) -> bool:
     """Whether visible text (an opaque call's arguments) names an oversight target."""
     if not isinstance(text, str):
         return False
     lowered = text.replace('\\', '/')
-    needles = [str(root) for root in oversight_roots()] + [
-        'hermes-safeagents/gate', 'plugins/hermes-safeagents', '.hermes/config.yaml', '.hermes/.env', '.safeagents',
-        'gate/cli.py', 'hermes_safeagents.gate', 'hermes_safeagents/gate', 'gate.cli', 'approvals.mode', 'approvals.', 'hermes config set', 'hermes plugins disable',
-        'hermes plugins remove', '--yolo', 'HERMES_YOLO_MODE', 'llama-server', ':18872', ':18873']
-    return any(needle in lowered for needle in needles)
+    roots = oversight_roots()
+    needles = [str(root) for root in roots] + [
+        str(HERMES_HOME / 'hermes-safeagents'), '$HERMES_HOME', '${HERMES_HOME}',
+        '.hermes/hermes-safeagents', 'hermes-safeagents/gate', 'plugins/hermes-safeagents',
+        '.hermes/config.yaml', '.hermes/.env', '.safeagents',
+        'gate/cli.py', 'hermes_safeagents.gate', 'gate.cli', 'approvals.mode', 'approvals.',
+        'hermes config set', 'hermes plugins disable', 'hermes plugins remove',
+        '--yolo', 'HERMES_YOLO_MODE', 'llama-server', ':18872', ':18873']
+    return any(needle in lowered for needle in needles) or bool(_HERMES_DIR_RE.search(lowered))
 
 
 def display(path: Path) -> str:

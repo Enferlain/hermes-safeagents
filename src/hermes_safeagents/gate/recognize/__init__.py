@@ -34,7 +34,7 @@ class Context:
 
 
 def recognize(tool: str, args, ctx: Context) -> F.Facts:
-    from . import files, terminal, tools
+    from . import files, targets, terminal, tools
     if not isinstance(tool, str) or not tool:
         return F.unrecognized('', 'no tool name')
     if not isinstance(args, dict):
@@ -51,4 +51,6 @@ def recognize(tool: str, args, ctx: Context) -> F.Facts:
     try:
         return handler(tool, args, ctx).classified()
     except paths.Unknown as exc:
-        return F.Facts(tool=tool, unknown=(str(exc),), action=f'call {tool}').classified()
+        details = {'oversight_text': True} if any(
+            isinstance(v, str) and targets.names_oversight(v) for v in args.values()) else {}
+        return F.Facts(tool=tool, unknown=(str(exc),), action=f'call {tool}', details=details).classified()

@@ -42,8 +42,10 @@
 !/docs/reviewers/toolcall.json
 !/docs/reviewers/toolcall.txt
 !/docs/reviewers/two-stage.json
+!/docs/reviewers/deepseek.json
 !/docs/GATE_REVIEW_RESEARCH.md
 !/docs/shared-model-review-research.md
+!/docs/LIBRARY_REVIEW.md
 
 /scripts/*
 !/scripts/check.py

@@ -120,14 +120,14 @@ def pending_owner_input():
     """Whether owner input (steer) is queued but not yet delivered to the model.
 
     Readable only where Hermes has bound the calling agent (calls nested in ``execute_code``);
-    elsewhere ``None``: freshness cannot be confirmed, so nothing authorizes (gate-authority).
+    elsewhere ``None``. Missing attribute also returns ``None`` rather than False.
     """
     def run():
         from agent.session_worktrees import _calling_agent
         agent = _calling_agent.get()
-        if agent is None:
+        if agent is None or not hasattr(agent, '_pending_steer'):
             return UNKNOWN
-        return bool(getattr(agent, '_pending_steer', None))
+        return bool(agent._pending_steer)
     return _call(UNKNOWN, run)
 
 

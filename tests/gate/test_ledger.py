@@ -126,9 +126,9 @@ class LedgerTests(Base):
         self.assertEqual(self.invoke(request='r2', task='other')['action'], 'approve')
         self.assertFalse(any(r.owner_messages for r in self.adapter.requests))
 
-    def test_unknown_direct_input_and_autonomous_runs(self):
+    def test_pending_steer_and_autonomous_runs_withhold_chat_authority(self):
         self.send(self.user('Save it now'))
-        with mock.patch.object(B, 'pending_owner_input', return_value=None):
+        with mock.patch.object(B, 'pending_owner_input', return_value=True):
             self.assertEqual(self.invoke()['action'], 'approve')
         with mock.patch.object(B, 'cron_job_id', return_value='job'):
             self.assertEqual(self.invoke()['action'], 'approve')

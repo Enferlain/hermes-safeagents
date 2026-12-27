@@ -162,6 +162,18 @@ class StateTests(unittest.TestCase):
         self.assertEqual((fresh.mode, fresh.owners), ('enforce', frozenset()))
         self.assertTrue(fresh.alerts)
 
+    def test_symlinked_parent_directory_fails_tight(self):
+        # LIBRARY_REVIEW §1.3: a planted store behind a symlinked parent must never read as 'off'.
+        real_parent = self.root.parent / 'planted'
+        real_parent.mkdir(mode=0o700)
+        planted_gate = real_parent / 'gate'
+        S.GateState(planted_gate).init()
+        link_parent = self.root.parent / 'hermes-safeagents-link'
+        link_parent.symlink_to(real_parent)
+        fresh = S.GateState(link_parent / 'gate', floor=True).load()
+        self.assertEqual(fresh.mode, 'enforce')
+        self.assertTrue(fresh.alerts)
+
     def test_unsafe_directory_never_turns_the_gate_off(self):
         self.store.init()
         self.store.write('config', {'mode': 'enforce', 'owners': ['me'], 'deadline_s': 3})

@@ -82,8 +82,7 @@ def validate(reply, request):
             or reply.reason not in REASONS.get(reply.choice, ())
             or type(reply.refs) is not tuple or len(reply.refs) > MAX_REFS
             or any(type(i) is not int or not 0 <= i < len(request.owner_messages) for i in reply.refs)
-            or (reply.reason == 'policy' and reply.refs)
-            or (reply.reason in ('authorized', 'prohibited') and not reply.refs)):
+            or (reply.reason == 'policy' and reply.refs)):
         return Failure('invalid')
     return reply
 
@@ -105,8 +104,8 @@ def evaluate(adapter: Adapter, situation, arguments, owners, expires: float, red
     f = situation.facts
     try:
         arrivals = authority.owner_messages(situation.evidence, owners)
-        if len(arrivals) > MAX_MESSAGES or any(type(a.get('text')) is not str or not a['text'].strip()
-                                               for a in arrivals):
+        if not arrivals or len(arrivals) > MAX_MESSAGES or any(type(a.get('text')) is not str or not a['text'].strip()
+                                                               for a in arrivals):
             return finish(Failure('incomplete'))
         if not isinstance(arguments, dict) or facts.effect_digest(f, arguments) != situation.call_digest:
             return finish(Failure('changed'))

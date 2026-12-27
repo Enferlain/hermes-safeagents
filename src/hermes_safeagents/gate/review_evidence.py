@@ -14,7 +14,7 @@ class Evidence:
 
     def render(self, request, *, record=None, original=None):
         if self.format in review_harness.LAYOUTS:
-            return review_harness.messages(self.format, record)
+            return review_harness.messages(self.format, record, request=request, environment=self.environment)
         if self.format == 'original':
             if not isinstance(original, str) or not original.strip():
                 raise ValueError('missing original benchmark input')
@@ -63,6 +63,8 @@ def parse(config):
             or type(settings.tool_definition) is not bool or type(settings.environment) is not str
             or len(settings.environment.encode()) > 8192 or '\0' in settings.environment):
         raise ValueError('invalid evidence settings')
-    if settings.format in ('original', *review_harness.LAYOUTS) and (value.keys() != {'format'} or config.get('observe_model')):
+    if settings.format == 'original' and (value.keys() != {'format'} or config.get('observe_model') or config.get('enforce_model')):
         raise ValueError('benchmark-specific evidence is offline only and cannot be transformed')
+    if settings.format in review_harness.LAYOUTS and value.keys() - {'format', 'environment'}:
+        raise ValueError('harness layout accepts only format and optional environment')
     return settings

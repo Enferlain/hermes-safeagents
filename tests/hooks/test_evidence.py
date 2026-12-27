@@ -544,11 +544,27 @@ class AuthorityEvidenceTests(Base):
         arrival = self.arrivals()[0]
         self.assertEqual((arrival['channel'], arrival['sender']), ('gateway', '42'))
 
-    def test_restriction_language_makes_pending_ledger_entries_from_any_row(self):
+    def test_restriction_language_does_not_create_unresolvable_pending_lock(self):
+        # LIBRARY_REVIEW §1.4: without a restriction worker, keyword phrases like "don't" must not
+        # create permanent pending rows that prompt every routine call in the chat forever.
         self.request([self.user("don't touch the deploy scripts", _row_id=1, timestamp=self.collector.started - 5),
                       self.user('thanks', _row_id=2, timestamp=self.now + 1)])
-        ledger = self.collector.authority('s1')['ledger']
-        self.assertEqual([(entry['row_key'], entry['state']) for entry in ledger], [('row:1', 'pending')])
+        self.assertEqual(self.collector.authority('s1')['ledger'], [])
+        self.assertEqual(len(self.arrivals()), 2)
+
+    def test_long_hcom_batch_still_marked_injected_and_pem_key_body_redacted(self):
+        # LIBRARY_REVIEW §1.6 & §1.7
+        long_hcom = '<hcom>' + ('x' * 5000) + '</hcom>'
+        self.request([self.user(long_hcom, _row_id=1, timestamp=self.now + 1)])
+        self.assertEqual(self.arrivals()[0]['injected'], 'hcom')
+        pem = ('-----BEGIN RSA PRIVATE KEY-----\n'
+               'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg\n'
+               'SECRETKEYBODYLINE2\n'
+               '-----END RSA PRIVATE KEY-----')
+        redacted, count = self.ev.redact(pem)
+        self.assertEqual(count, 1)
+        self.assertNotIn('SECRETKEYBODYLINE2', redacted)
+        self.assertNotIn('END RSA PRIVATE KEY', redacted)
 
     def test_conversation_id_is_recorded_and_keys_the_chat(self):
         self.collector.pre_tool_call(tool_name='read_file', args={'path': 'a'}, session_id='s2', task_id='s2',
@@ -607,7 +623,6 @@ class AuthorityEvidenceTests(Base):
         evidence = self.collector.authority('s1', 'conv-9')
         self.assertEqual(evidence['chat'], 'conv-9')
         self.assertEqual([a['row_key'] for a in evidence['arrivals']], ['row:1'])
-        self.assertEqual(len(evidence['ledger']), 1)
         self.assertIn('r1', evidence['processed']['s1'])
         self.request([self.user("don't push anything", _row_id=1, timestamp=self.now + 1)], 'r2')
         self.assertEqual(len(self.collector.authority('s1', 'conv-9')['arrivals']), 1)   # not re-seen as new
@@ -615,24 +630,25 @@ class AuthorityEvidenceTests(Base):
     def test_authority_before_the_conversation_id_is_learned_keeps_the_chat_state(self):
         self.request([self.user("don't push anything", _row_id=1, timestamp=self.now + 1)])
         evidence = self.collector.authority('s1', 'conv-new')
-        self.assertEqual(len(evidence['ledger']), 1)
+        self.assertEqual([a['row_key'] for a in evidence['arrivals']], ['row:1'])
 
-    def test_ledger_overflow_and_chat_eviction_are_remembered(self):
-        history = [self.user(f"don't touch item {i}", _row_id=i, timestamp=self.now + 1)
+    def test_api_retry_does_not_truncate_capture_and_eviction_is_remembered(self):
+        # LIBRARY_REVIEW §1.5: re-firing the same api_request_id on a retry must not truncate.
+        collector = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user,
+                                              injection_plugins=lambda: frozenset(), capture_messages=True)
+        row = self.user('Save this preference', _row_id=1, timestamp=self.now + 1)
+        for _ in range(2):
+            collector.pre_api_request(session_id='s1', task_id='s1', api_request_id='retry-1', platform='cli',
+                                      conversation_history=[row], request_messages=[])
+        ev = collector.authority('s1', task_id='s1', api_request_id='retry-1')
+        self.assertFalse(ev['ledger_truncated'])
+        self.assertEqual([a['text'] for a in ev['arrivals']], ['Save this preference'])
+        # Overflow of captured entries sets ledger_truncated.
+        history = [self.user(f'message {i}', _row_id=i, timestamp=self.now + 1)
                    for i in range(self.ev.LEDGER_PER_CHAT + 5)]
-        self.request(history)
-        self.assertTrue(self.collector.authority('s1')['ledger_truncated'])
-        self.collector2 = self.ev.EvidenceCollector(self.telemetry, classifier=self.ev.fallback_is_real_user,
-                                                    injection_plugins=lambda: frozenset())
-        self.collector2.pre_api_request(session_id='keep', task_id='keep', api_request_id='r', platform='cli',
-                                        conversation_history=[self.user("never delete x", _row_id=1, timestamp=self.now + 1)],
-                                        request_messages=[])
-        for i in range(self.ev.SESSION_VIEWS + 1):
-            self.collector2.pre_api_request(session_id=f'o{i}', task_id=f'o{i}', api_request_id='r', platform='cli',
-                                            conversation_history=[], request_messages=[])
-        evidence = self.collector2.authority('keep')
-        self.assertEqual(evidence['ledger'], [])
-        self.assertTrue(evidence['ledger_truncated'])
+        collector.pre_api_request(session_id='s2', task_id='s2', api_request_id='r-ovf', platform='cli',
+                                  conversation_history=history, request_messages=[])
+        self.assertTrue(collector._chats['s2']['ledger_truncated'])
 
     def test_arrival_records_hold_no_text(self):
         self.request([self.user('secret plan', _row_id=1, timestamp=self.now + 1)])

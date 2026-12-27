@@ -222,13 +222,13 @@ FIND_BEFORE_S, FIND_AFTER_S = 15, 120  # journal record time vs the assistant ro
 FIND_ROWS = 300
 
 
-# A PEM block from its header (or the shared redaction's header marker, which replaces only the header
-# line) through its END line, or to the end of the text when the END line is missing or cut away.
-PEM_BLOCK = re.compile(r'(?:-----BEGIN[^\n]*|\[REDACTED:private_key\])[\s\S]*?(?:-----END[^\n]*-----|\Z)')
+# A PEM block from its header through its END line, or to the end of the text when cut away.
+# (Private key blocks are already fully redacted to [REDACTED:private_key] by evidence.redact.)
+PEM_BLOCK = re.compile(r'-----BEGIN[^\n]*[\s\S]*?(?:-----END[^\n]*-----|\Z)')
 
 
 def _strip_pem(text):
-    return PEM_BLOCK.sub('[REDACTED:pem_block]', text)
+    return PEM_BLOCK.sub('[REDACTED:pem_block]', text).replace('[REDACTED:private_key]', '[REDACTED:pem_block]')
 
 
 def full_arguments(arguments):

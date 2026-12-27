@@ -175,17 +175,18 @@ def capture(chat, worker, arrival, session, text, proposal, complete):
     key = arrival['row_key']
     entry = Entry(Message(key, text, proposal, arrival['timestamp'], session), dict(arrival))
     entries = chat['entries']
-    if complete:
+    if complete and worker is not None:
         worker.submit(entry, (e for e in entries if e.message.key in chat['visible']))
     entries.append(entry)
 
 
-def view(chat, request, owners):
+def view(chat, request, owners, *, include_ledger=True):
     """Expose only the pinned request. Older concurrent requests lose authority."""
     valid = request == chat['request'] and all(request)
     visible = chat['visible'] if valid else set()
     rows = [dict(e.arrival, text=e.message.text, proposal=e.message.proposal)
             for e in chat['entries'] if e.message.key in visible]
-    return {'arrivals': rows, 'ledger': snapshot(chat['entries'], visible, owners),
-            'ledger_truncated': chat['ledger_truncated'] or not valid,
+    return {'arrivals': rows,
+            'ledger': snapshot(chat['entries'], visible, owners) if include_ledger else [],
+            'ledger_truncated': (chat['ledger_truncated'] or not valid) if include_ledger else False,
             'processed': {request[0]: [request[2]]} if valid else {}}

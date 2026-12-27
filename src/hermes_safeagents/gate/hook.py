@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import collections
 import json
-import os
 import logging
+import os
 import threading
 import time
 import uuid
-import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,7 +24,7 @@ from . import bridge, deadline, drift
 from . import classifier as C
 from . import decide as D
 from . import facts as F
-from . import ledger, paths, records, state
+from . import paths, records, state
 from .recognize import Context, recognize
 
 LOG = logging.getLogger('hermes-safeagents.gate')
@@ -130,16 +129,17 @@ class Gate:
         # Restrictions come from whatever chat evidence exists (they only restrict); grants, once and
         # chat messages need the ids they depend on.
         worker = getattr(self.collector, 'ledger_worker', None)
+        capturing = worker is not None or bool(getattr(self.collector, 'capture_messages', False))
 
         def read_evidence():
-            if worker is not None:
+            if capturing:
                 return self.collector.authority(session, chat, task_id=task, api_request_id=ids['api_request_id'],
                                                 owners=snapshot.owners)
             return self._evidence(session, chat)
 
         evidence = read_evidence()
         expires = started + min(budget, self._budget) - 0.05
-        before = F.digest(evidence) if worker is not None or self.classifier is not None else None
+        before = F.digest(evidence) if capturing or self.classifier is not None else None
         if worker is not None:
             evidence = worker.resolve(evidence, facts, args, expires, self._redact)
         own_line = bool(self.collector) and self.collector.is_own_line(session, task, chat)
@@ -405,37 +405,45 @@ def _job_id(result, top: bool = True) -> str:
     return ''
 
 
-def _observe_model(gate, snapshot):
-    """Pin one accepted route for this collector, including its background restriction reads."""
-    if (snapshot.mode != 'observe' or snapshot.config.get('observe_model') is not True
-            or snapshot.alerts or gate._redact is None or gate.collector is None):
+def _attach_model(gate, snapshot):
+    """Pin one accepted classifier route for observe_model or enforce_model.
+
+    Owner messages are captured in memory on the collector and passed directly to the single
+    classifier (like DeepSeek/Guardian/Claude Code), without a separate restriction LLM worker.
+    """
+    observing = snapshot.mode == 'observe' and snapshot.config.get('observe_model') is True
+    enforcing = snapshot.mode == 'enforce' and snapshot.config.get('enforce_model') is True
+    if ((not observing and not enforcing) or snapshot.alerts
+            or gate._redact is None or gate.collector is None):
         return
     store = gate.store
     pid = os.getpid()
-    closed = threading.Event()
 
     def permitted():
         if os.getpid() != pid:
             return False
         current = store.load()
-        return not closed.is_set() and not current.alerts and current.config == snapshot.config
+        return not current.alerts and current.config == snapshot.config
 
     try:
         model = adapters.configured(snapshot, permitted=permitted)
     except ValueError:
-        LOG.warning('Model observation disabled: invalid inference, evidence or reviewer settings')
+        LOG.warning('Gate classifier disabled: invalid inference, evidence or reviewer settings')
         return
-    worker = ledger.Worker(adapters.RestrictionReader(model), closed=closed)
-    weakref.finalize(gate.collector, worker.close)
-    gate.collector.ledger_worker = worker
+    gate.collector.capture_messages = True
     gate.classifier = model
-    gate._model_observation = True
+    gate._model_observation = observing
 
 
 def register(ctx, telemetry, collector, redact=None, root=None):
     """Register the gate's hooks for the configured mode; ``off`` registers nothing."""
     store = state.GateState(root or state.DEFAULT_ROOT, floor=True)
-    snapshot = store.load()
+    try:
+        snapshot = store.load()
+    except Exception:
+        if not os.path.lexists(store.root):
+            return None
+        snapshot = state._defaults(['store unreadable at registration'], tight=True)
     if snapshot.mode == 'off':
         return None
     gate = Gate(telemetry, collector, store, redact)
@@ -452,5 +460,5 @@ def register(ctx, telemetry, collector, redact=None, root=None):
     ctx.register_hook('pre_tool_call', guarded(gate.pre_tool_call))
     ctx.register_hook('post_tool_call', guarded(gate.post_tool_call))
     ctx.register_hook('post_approval_response', guarded(gate.post_approval_response))
-    _observe_model(gate, snapshot)
+    _attach_model(gate, snapshot)
     return gate

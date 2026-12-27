@@ -73,8 +73,10 @@ def _valid(kind, value) -> bool:
         return False
     if kind == 'config':
         owners = value.get('owners', [])
+        flags_ok = all(type(value.get(k, False)) is bool for k in ('observe_model', 'enforce_model'))
         return value.get('mode', 'off') in MODES and isinstance(owners, list) and \
-            all(isinstance(o, (str, int)) for o in owners) and isinstance(value.get('deadline_s', 3), (int, float))
+            all(isinstance(o, (str, int)) for o in owners) and isinstance(value.get('deadline_s', 3), (int, float)) \
+            and flags_ok
     lists = ('never', 'ask', 'always', 'trusted_repos', 'always_ask')
     return all(isinstance(value.get(key, []), list) for key in lists) and \
         value.get('web_reads', 'routine') in WEB_READ_SETTINGS and \
@@ -156,13 +158,19 @@ class GateState:
 
     # --- safety -------------------------------------------------------------------------------
     def _check_dir(self, create=False):
-        if self.root.is_symlink():
-            raise UnsafeStore('gate directory is a symlink')
+        # Refuse symlinks on the gate directory itself or any existing ancestor (LIBRARY_REVIEW §1.3).
+        path = self.root if self.root.is_absolute() else (Path.cwd() / self.root)
+        for ancestor in (path, *path.parents):
+            if os.path.islink(ancestor):
+                raise UnsafeStore('gate directory or ancestor is a symlink')
         if create:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not self.root.exists():
             return False
-        info = self.root.stat()
+        try:
+            info = self.root.stat()
+        except OSError as exc:
+            raise UnsafeStore(f'gate directory: {type(exc).__name__}') from exc
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise UnsafeStore('gate directory is not owner-only')
         return True
@@ -278,7 +286,7 @@ class GateState:
                 if key == self._cache_key and self._cache is not None:
                     return self._cache
                 snapshot = self._load_uncached()
-            except UnsafeStore as exc:
+            except (UnsafeStore, OSError) as exc:
                 alert = f'unsafe: {exc}'
                 snapshot = replace_alerts(self._last_good, [alert]) if self._last_good is not None else \
                     _defaults([alert], tight=True)
@@ -352,10 +360,11 @@ class GateState:
         # Validate routing at acceptance. A bad route in an unaccepted edit
         # must not suppress a stricter mode or owner removal in the same file.
         if kind == 'config':
-            observe_model = value.get('observe_model', False)
-            if type(observe_model) is not bool:
-                raise ValueError('observe_model must be a boolean')
-            if observe_model or value.keys() & {'inference', 'reviewer', 'evidence'}:
+            for flag in ('observe_model', 'enforce_model'):
+                flag_val = value.get(flag, False)
+                if type(flag_val) is not bool:
+                    raise ValueError(f'{flag} must be a boolean')
+            if value.get('observe_model') or value.get('enforce_model') or value.keys() & {'inference', 'reviewer', 'evidence'}:
                 reviewer.settings(value)
         data = _encode(kind, value)
         key = self._key(create=True)

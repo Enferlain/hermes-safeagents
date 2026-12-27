@@ -1,16 +1,45 @@
-"""Hermes drift: compare the installed Hermes files the gate relies on with the hashes recorded in
-docs/GATE_INVENTORY.md (shipped as ``hermes_hashes.py``). Drift in an approval-related file turns
-prompting off (gate-decisions)."""
+"""Hermes contract check: verify the exact modules and symbols ``bridge.py`` relies on.
+
+Replaces the brittle 44-file SHA-256 hash lock (which turned prompting off on every Hermes update)
+with targeted runtime contract checks. A broken approval-critical contract turns prompting off
+(fail-closed to block); a broken non-approval contract is recorded while prompting stays allowed.
+Full dispatch verification runs in ``scripts/check.py --suite hermes``.
+"""
 from __future__ import annotations
 
-import hashlib
+import importlib
 import re
-from pathlib import Path
 
 from . import bridge
-from .hermes_hashes import HASHES
 
-# Files whose change could alter whether a gate prompt reaches the owner alone.
+# Approval-critical Hermes contracts: if any of these go missing or stop being callable, prompting
+# is disabled (fail-closed) so the gate cannot accidentally let Hermes auto-approve.
+APPROVAL_CONTRACTS: dict[str, tuple[str, ...]] = {
+    'approval.gate': ('_presence', '_yolo_active'),
+    'approval.context': ('_get_approval_mode', '_get_session_platform', 'prompt_authority', '_get_approval_config'),
+    'agent.turn_facade': ('detached_fork_origin',),
+    'hermes_cli.plugins': ('get_plugin_manager', '_resolve_hook_callback_timeout'),
+    'gateway.session_context': ('get_session_env',),
+    'gateway.slash_access': ('policy_for_chat_type',),
+    'hermes_cli.config': ('load_config_readonly',),
+}
+
+# Non-approval Hermes contracts used by bridge.py (detection, cwd, message classification, cron).
+RUNTIME_CONTRACTS: dict[str, tuple[str, ...]] = {
+    'approval.detection.patterns': ('detect_dangerous_command', 'detect_hardline_command', 'hardline_scan_incomplete'),
+    'approval.detection.remote_vcs': ('detect_remote_writes',),
+    'approval.threat_patterns': ('scan_for_threats',),
+    'tools.terminal_tool': ('tool_session_cwd',),
+    'terminal_backends.lifecycle': ('get_active_env',),
+    'agent.conversation_compression': ('_is_real_user_message',),
+    'cron.execution_identity': ('current_cron_execution',),
+    'agent.session_worktrees': ('_calling_agent',),
+}
+
+# Symbols that are data/ContextVars rather than callables.
+NON_CALLABLE_SYMBOLS = frozenset({'_calling_agent'})
+
+# Kept for legacy tests/records that reference approval-sensitive paths.
 APPROVAL_FILES = frozenset({
     'approval/gate.py', 'approval/context.py', 'approval/gateway_wait.py', 'approval/prompt.py',
     'gateway/approval_actor.py', 'gateway/session_finite.py', 'hermes_cli/plugins.py',
@@ -24,23 +53,35 @@ def parse_inventory(text: str) -> dict:
     return dict(_ROW.findall(text))
 
 
-def check(root=None, hashes=None) -> list:
-    """Paths whose installed content differs from the recorded hash, or that are missing.
-    When Hermes itself cannot be located, every approval file counts as drifted."""
-    hashes = HASHES if hashes is None else hashes
-    root = bridge.hermes_root() if root is None else Path(root)
-    if root is None:
-        return sorted(path for path in hashes if path in APPROVAL_FILES) or ['<hermes not found>']
+def check(contracts: dict[str, tuple[str, ...]] | None = None, *, importer=None) -> list:
+    """Verify every Hermes module and symbol required by ``bridge.py``.
+
+    Returns a sorted list of missing or broken contracts (empty when all match).
+    When Hermes is not importable at all, every approval contract counts as drifted.
+    """
+    use_default = contracts is None and importer is None
+    if use_default and bridge.hermes_root() is None:
+        return sorted(APPROVAL_CONTRACTS)
+    load = importlib.import_module if importer is None else importer
+    target = {**APPROVAL_CONTRACTS, **RUNTIME_CONTRACTS} if contracts is None else contracts
     drifted = []
-    for path, expected in sorted(hashes.items()):
+    for module_name, symbols in sorted(target.items()):
         try:
-            actual = hashlib.sha256((Path(root) / path).read_bytes()).hexdigest()
-        except OSError:
-            actual = None
-        if actual != expected:
-            drifted.append(path)
+            module = load(module_name)
+        except Exception:
+            drifted.append(module_name)
+            continue
+        for symbol in symbols:
+            if not hasattr(module, symbol):
+                drifted.append(f'{module_name}:{symbol}')
+            elif symbol not in NON_CALLABLE_SYMBOLS and not callable(getattr(module, symbol)):
+                drifted.append(f'{module_name}:{symbol}')
     return drifted
 
 
 def prompting_allowed(drifted) -> bool:
-    return not any(path in APPROVAL_FILES or path.startswith('<') for path in drifted)
+    for entry in drifted:
+        module = entry.split(':', 1)[0]
+        if module in APPROVAL_CONTRACTS or entry in APPROVAL_FILES or entry.startswith('<'):
+            return False
+    return True

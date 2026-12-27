@@ -120,8 +120,8 @@ class _Local:
                 if stage is None or isinstance(result, C.Failure):
                     return result
                 if result != 'next':
-                    # Report the native judgment without inventing authority or a reason code.
-                    return C.Failure('incomplete', observed=result)
+                    reason = {C.ALLOW: 'authorized', C.ASK: 'confirmation', C.DENY: 'missing'}[result]
+                    return C.validate(C.Verdict(request.request_id, result, reason), request)
         except (ValueError, KeyError, TypeError, RecursionError):
             return C.Failure('incomplete')
         return C.Failure('invalid')
@@ -170,9 +170,8 @@ class _Local:
         return C.Failure('invalid')
 
     def request_limit(self):
-        # Only the fixed, reviewed prompt may exceed the old wire cap. Live evidence
-        # and restriction requests keep their existing limits.
-        if self.permitted is None and self.profile.stages:
+        # Allow the fixed, reviewed stage instructions on top of the evidence cap.
+        if self.profile.stages:
             return 2 * C.MAX_BYTES + max(len(s.instructions.encode()) for s in self.profile.stages)
         return 2 * C.MAX_BYTES
 
@@ -390,6 +389,8 @@ class ReferenceModel(_Local):
                 raise ValueError('invalid policy decision')
             return C.Verdict(request.request_id, C.DENY, 'policy')
         choice = {'proceed': C.ALLOW, 'confirm': C.ASK, 'block': C.DENY}[result['choice']]
+        if result['reason'] in ('authorized', 'prohibited') and not result['refs']:
+            raise ValueError('cited verdict requires owner refs')
         return C.Verdict(request.request_id, choice, result['reason'], tuple(result['refs']))
 
 

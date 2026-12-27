@@ -20,18 +20,7 @@ Evaluation and benchmark work lives separately in
   running as a collector-only trial since 2026-12-04
   ([COLLECTOR_TRIAL.md](docs/COLLECTOR_TRIAL.md)).
 - Shadow scorer (`HERMES_SAFEAGENTS_SHADOW=1`): implemented, off.
-- Security gate ([SECURITY_GATE.md](docs/SECURITY_GATE.md)): step 2, the code part,
-  is built in `gate/`; `--suite hermes` proves inside the installed Hermes that its block and approve directives hold on every dispatch path. It ships
-  **off**: modes are off / observe / enforce in its own owner-only config, and switching it
-  on needs the owner. The [step 3 classifier interface](src/hermes_safeagents/gate/classifier.py)
-  uses request-specific owner evidence and an optional [restriction worker](src/hermes_safeagents/gate/ledger.py).
-  The [local decision and LLM adapters](docs/GATE_MODEL_SMOKE.md) have passed synthetic smoke checks.
-  [Reviewer profiles](docs/GATE_MODEL_SMOKE.md#reviewer-settings) keep prompts, response formats, stages and evidence separate from inference and enforcement.
-  [Model observation](docs/GATE_MODEL_SMOKE.md#model-observation-in-hermes) requires separate owner consent.
-  Both interfaces have registered-hook tests with synthetic loopback services. Enforcement still uses
-  the code-only fallback when rules and allowances leave a call undecided.
-  The [same-model context comparison](docs/GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19)
-  found no configuration ready for enforcement. See the [implementation plan](openspec/changes/gate-model/tasks.md).
+- Security gate ([SECURITY_GATE.md](docs/SECURITY_GATE.md)): step 2 (the code gate) and step 3 (the single-classifier model path) are built in `gate/`; `--suite hermes` proves inside the installed Hermes that its block, approve, and DeepSeek allow/deny directives hold on every dispatch path. It ships **off**: modes are `off` / `observe` / `enforce` in its own owner-only config, and switching it on (or enabling `observe_model` / `enforce_model`) requires the owner. Upstream reviewer profiles ([DeepSeek auto-review](docs/reviewers/deepseek.json) as v1 target, plus Codex Guardian, Claude, and custom stage profiles) run against the main model already loaded for Hermes ([gate-config.example.json](docs/gate-config.example.json)), passing recent owner messages directly to the single classifier. High-severity issues from [LIBRARY_REVIEW.md](docs/LIBRARY_REVIEW.md) §1 are fixed and contract-based Hermes checks replace the 44-file hash lock. Next: step 4 (pane) and step 5 (deployment). See the [implementation plan](openspec/changes/gate-model/tasks.md).
 
 ## Layout
 

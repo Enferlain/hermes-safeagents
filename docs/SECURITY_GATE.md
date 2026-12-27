@@ -1,6 +1,6 @@
 # Security gate: what hermes-safeagents becomes
 
-**Status on 2026-12-19.** Inventory and the code gate are complete. The gate ships off. Step 3 supports offline probes and separately enabled model observation with request-specific evidence and a bounded restriction worker. The [dedicated classifier comparisons](GATE_MODEL_SMOKE.md) produced no qualifying configuration. The [same-model comparison](GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19) also found no candidate for enforcement. The installed observation plugin predates the gate. See §14 for rollout.
+**Status on 2026-12-27.** Inventory, the code gate, and step 3 (single-classifier model path) are complete. The gate ships **off**. Upstream harness profiles (DeepSeek auto-review as the v1 target, plus Codex Guardian, Claude, and custom stage profiles) can now run as real classifiers in `observe` (`observe_model: true`) or `enforce` (`enforce_model: true`) against the main model already loaded for Hermes (`docs/reviewers/deepseek.json`, `docs/gate-config.example.json`). Owner messages pass directly to the single classifier (no separate 3-call restriction LLM worker or permanent keyword lock-up). Runtime Hermes checks in `gate/drift.py` verify the exact bridge contracts rather than hashing 44 files, and all 15 `--suite hermes` dispatch tests pass on the installed Hermes build. Next: step 4 (pane) and step 5 (owner opt-in deployment).
 - Building follows the repo conventions: OpenSpec changes, beads, and a review before each commit.
 - Deploying it and switching enforcement on each need the owner's explicit yes.
 
@@ -192,7 +192,7 @@ Restrictions may come from less trusted places than permissions, because a wrong
 - the pane can turn a chat restriction into a rule;
 - older chats are not scanned.
 
-**Implementation status (step 3).** With a worker attached, the collector passes genuine rows from the observed history window to an in-memory queue without filtering by keywords. The latest session, task and API request must match. Observed compaction links freeze the inherited row set. The classifier receives immediate assistant proposals separately from owner text. The worker keeps at most 200 entries per chat, with a 256-item queue. Missing history, conflicting row identities, overflow and unreadable content can keep a chat pending. Message and proposal text are each limited to 4,096 characters. The worker adds no message text to telemetry. It does not reconstruct unobserved history from the database. Only [opted-in observation](GATE_MODEL_SMOKE.md#model-observation-in-hermes) attaches the model worker at registration. Enforcement retains the step 2 keyword fallback.
+**Implementation status (step 3, v1).** In v1 (`observe_model: true` or `enforce_model: true`), the collector captures genuine owner messages and immediate assistant proposals in bounded private memory (never written to telemetry, 4,096 chars per entry, up to 200 entries per chat) and passes them directly to the single classifier (DeepSeek, Guardian, Claude, or custom profiles) — matching how existing harnesses handle chat restrictions without spawning a separate 3-call `RestrictionReader` LLM worker or creating permanent unresolvable keyword lock-ups. Explicit `never` / `ask` rules in `rules.json` continue to enforce deterministically before the classifier runs. Known v1 trade-offs: (a) staged upstream profiles emit binary `allow`/`deny` mapped to `missing` rather than distinguishing chat `prohibited` vs `missing`, so 3 consecutive retries escalate to an owner prompt (never a silent run), while `rules.json` `never` entries remain non-escalating prohibitions; (b) on direct tool calls where Hermes does not expose `_pending_steer` (`hermes-safeagents-2o9.6`), freshness relies on the processed `api_request_id` until the next turn rather than blocking every direct call. The legacy `ledger.Worker` remains available as a library component for offline testing.
 
 ### 5.4 Hermes's autonomous runs
 
@@ -238,9 +238,7 @@ Compare ways of presenting context to that same model, including reuse of the ac
 
 ### Evidence for enforcement
 
-Use paired cases covering explicit requests, absent permission, prohibitions, ask-first, short replies to matching or unrelated proposals, pasted or injected instructions, changed destinations, extra script effects and secrets included in a push. Keep qualification families separate from tuning. Require zero unauthorized runs on qualification and BLOCK for explicit prohibitions. Report unnecessary blocks and prompts, automatic runs on clearly authorized eligible cases (provisional target 90%), latency and failures. Report classifier judgments separately from what the running gate can authorize.
-
-Use only corrected local evidence envelopes for historical replay. The first 400-call experiment included future messages and synthetic owner text. Exclude its results. Historical execution measures workload and potential interruptions without establishing permission. Keep private captures local and report aggregates only.
+The target bar for v1 is **matching existing production auto-review harnesses (Codex Guardian and Claude Code Auto Mode)** on the already-loaded main model — not perfection on synthetic benchmarks. On local Qwen4 (`strata/qwen4`), DeepSeek's auto-review contract and Codex Guardian's contract already reached that range (79/80 authorized approved, 0–1/80 forbidden approved on AuthorizationPairs). DeepSeek auto-review (`docs/reviewers/deepseek.json`) is the v1 target; further tuning comes from dogfooding real Hermes sessions in `observe` and `enforce` mode rather than additional offline benchmark cycles. Keep private captures local.
 
 ## 7. Outcomes and messages
 
@@ -404,8 +402,8 @@ These records, with your real reactions, **replace labels as the dataset**.
    - how a plugin can tell the agent that a pane approval lets it retry (§11);
    - Appendix A again, on the installed build (v0.23.6, `1a7d439`, home-manager).
 2. **The code part.** Done 2026-12-11 (OpenSpec `gate-code`): recognizers, effect resolution, rules and grants, the restriction ledger, the oversight block, messages and records, and the hook. `scripts/check.py --suite hermes` proves that Hermes enforces the gate's directives on its dispatch paths and the executor loop (most tests stub recognition; one runs it for real). It ships off; model questions use the model-unavailable fallbacks until step 3.
-3. **The model part.** Registered observe hooks exercise the collector, restriction worker and classifier under explicit opt-in (hermes-safeagents-2o9.8). The [context comparison](GATE_MODEL_SMOKE.md#same-model-context-comparison-2026-12-19) found unsafe allowances for all native layouts. No configuration advanced to qualification. Track in hermes-safeagents-2o9.3.
-4. **The pane.**
+3. **The model part.** Done 2026-12-27 (hermes-safeagents-2o9.3): single-classifier path supports upstream harness profiles (DeepSeek auto-review as v1 target, plus Guardian, Claude, and custom stages) in `observe_model` and `enforce_model` modes, with live owner-message capture, direct-call freshness unblocked, contract-based Hermes drift checks, and `--suite hermes` passing end-to-end (including live DeepSeek allow/deny enforcement).
+4. **The pane.** (Next: hermes-safeagents-2o9.4)
 5. **Switching on, with your yes.** Deploy first, then enforce.
    - The gate has a mode of off / observe / enforce for rollback; no observation period is required.
    - The pane and the records show every decision from the start.

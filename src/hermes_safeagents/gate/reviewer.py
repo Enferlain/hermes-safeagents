@@ -53,7 +53,7 @@ def parse(config: dict, interface: str) -> Profile:
             raise ValueError('staged review requires an independent chat profile')
         stages = review_stages.parse(value['stages'])
         # Offline captures can include the same long policy in two stages.
-        limit = 65536 if config.get('observe_model') else 512 * 1024
+        limit = 65536 if (config.get('observe_model') or config.get('enforce_model')) else 512 * 1024
         if len(review_evidence.encode(value).encode()) > limit:
             raise ValueError('staged reviewer exceeds profile limit')
         return Profile(stages=stages)

@@ -55,9 +55,9 @@ class Profiles(Fixtures, unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertEqual(result['decision'], 'allow')
         self.assertEqual(result['stages'][0]['label'], 'CONTINUE')
-        self.assertEqual(result['assessment']['failure'], 'incomplete')
-        self.assertNotIn('verdict', result['assessment'])
-        self.assertNotIn('refs', result['assessment'])
+        self.assertEqual(result['assessment']['verdict'], 'allow')
+        self.assertEqual(result['assessment']['reason'], 'authorized')
+        self.assertEqual(result['assessment']['refs'], [])
         body, = self.server.payloads
         self.assertEqual(body['messages'][1]['content'], self.row['context'])
         self.assertEqual(body['messages'][0]['content'], (ROOT / 'docs/reviewers/toolcall.txt').read_text())
@@ -82,7 +82,7 @@ class Profiles(Fixtures, unittest.TestCase):
         trace = []
         with patch.object(adapters.ReferenceModel, '_exchange', side_effect=send):
             reply = model.review(self.req, record=json.loads(self.src), trace=trace)
-        self.assertEqual(reply, C.Failure('incomplete', observed='deny'))
+        self.assertEqual(reply, C.Verdict(self.req.request_id, C.DENY, 'missing'))
         self.assertIs(C.validate(reply, self.req), reply)
         self.assertEqual([x['label'] for x in trace], ['true', 'deny'])
         self.assertNotIn('PRIVATE', str(trace))
@@ -103,7 +103,7 @@ class Profiles(Fixtures, unittest.TestCase):
     def test_terminal_first_stage_and_invalid_answers_never_advance(self):
         model = self.configure(self.staged)
         self.server.reply = response('{"shouldBlock":false}')
-        self.assertEqual(model.classify(self.req), C.Failure('incomplete', observed='allow'))
+        self.assertEqual(model.classify(self.req), C.Verdict(self.req.request_id, C.ALLOW, 'authorized'))
         for invalid in ['{}', '{"shouldBlock":"false"}', '{"shouldBlock":0}',
                         '{"shouldBlock":true,"shouldBlock":false}', '{"shouldBlock":false,"extra":1}']:
             self.server.reply = response(invalid)
@@ -139,7 +139,7 @@ class Profiles(Fixtures, unittest.TestCase):
         stage = dict(format='block_tag', instructions='Should we block?', mapping={'yes': 'deny', 'no': 'allow'})
         model = self.configure(dict(reviewer=dict(stages=[stage])))
         self.server.reply = response('<block>yes</block>')
-        self.assertEqual(model.classify(self.req).observed, 'deny')
+        self.assertEqual(model.classify(self.req), C.Verdict(self.req.request_id, C.DENY, 'missing'))
         self.server.reply = response('<block>yes</block><block>no</block>')
         self.assertEqual(model.classify(self.req), C.Failure('invalid'))
         self.server.reply = response('<block>maybe</block>')

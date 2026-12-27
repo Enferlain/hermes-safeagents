@@ -34,6 +34,12 @@ SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'busybox'}
 SUBST = '__HSA_SUBST__'
 UNREADABLE_WRAPPER = '__HSA_UNREADABLE_WRAPPER__'   # a wrapper option the gate does not read: unknown binary
 ENV_FLAGS = {'-i', '--ignore-environment', '-0', '--null', '-v', '--debug', '-'}
+# Environment prefixes that cannot inject code, libraries, or alter program resolution (LIBRARY_REVIEW §1.1).
+SAFE_ENV_VARS = frozenset({
+    'LC_ALL', 'LC_CTYPE', 'LANG', 'TZ', 'NO_COLOR', 'TERM', 'CI', 'COLUMNS', 'LINES',
+    'CLICOLOR', 'FORCE_COLOR', 'RUST_BACKTRACE', 'PYTHONUNBUFFERED', 'PYTHONDONTWRITEBYTECODE', 'DEBIAN_FRONTEND',
+})
+_BRACE_EXPANSION = re.compile(r'\{[^ \t\n;&|()<>}]*(?:,|\.\.)[^ \t\n;&|()<>}]*\}')
 HEREDOC = '__HSA_HEREDOC_{}__'
 _SUBSTITUTION = re.compile(r'\$\(|`|<\(|>\(')
 _BODY_SUBSTITUTION = re.compile(r'\$\(|`')
@@ -63,6 +69,9 @@ class Segment:
     stdin_from_pipe: bool = False
     background: bool = False
     heredoc: str | None = None                     # body fed to this segment's stdin
+    privileged: bool = False                       # wrapped in sudo/doas (any path or via env/command)
+    xargs: bool = False                            # operands supplied from stdin via xargs
+    env_unknown: str = ''                          # non-allowlisted VAR=value override (still inspect command)
 
     @property
     def program(self) -> str:
@@ -117,6 +126,23 @@ def _prepare(text: str, budget=None):
             out.append(text[index:index + 2])
             index += 2
             continue
+        if quote == '' and text.startswith("$'", index):
+            # ANSI-C quoting ($'...') supports \' escapes that POSIX shlex does not parse (LIBRARY_REVIEW §1.1).
+            end = index + 2
+            while end < length:
+                if text[end] == '\\' and end + 1 < length:
+                    end += 2
+                    continue
+                if text[end] == "'":
+                    end += 1
+                    break
+                end += 1
+            else:
+                unknown.append('unterminated quote')
+            unknown.append("ANSI-C $'...' quoting")
+            out.append(SUBST)
+            index = end
+            continue
         if char == "'" and quote == '':
             quote = "'"
             out.append(char)
@@ -149,7 +175,9 @@ def _prepare(text: str, budget=None):
             out.append(char)
             index += 1
             continue
-        if char == '#' and (index == 0 or text[index - 1] in _WORD_BREAK):
+        if char == '{' and _BRACE_EXPANSION.match(text, index):
+            unknown.append('brace expansion')
+        if char == '#' and (not out or out[-1][-1] in _WORD_BREAK):
             newline = text.find('\n', index)
             index = length if newline < 0 else newline
             continue
@@ -281,11 +309,15 @@ def _split_redirects(words: list) -> tuple[list, list]:
     return argv, redirects
 
 
-def _peel(argv: list) -> list:
-    """Drop wrappers and leading VAR=value assignments; return the real command's argv."""
+def _peel(argv: list) -> tuple[list, bool, bool, str]:
+    """Drop wrappers and leading VAR=value assignments; return ``(argv, privileged, xargs, unknown)``."""
+    privileged, xargs, unknown = False, False, ''
     while argv:
         head = Path(argv[0]).name
         if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', argv[0]):
+            var = argv[0].split('=', 1)[0]
+            if var not in SAFE_ENV_VARS and not unknown:
+                unknown = f'environment override {var}='
             argv = argv[1:]
             continue
         if head == 'env':
@@ -295,15 +327,24 @@ def _peel(argv: list) -> list:
                 if word == '--':
                     rest = rest[1:]
                     break
-                if word in ENV_FLAGS or (not word.startswith('-') and '=' in word) or word.startswith('--unset='):
+                if word in ENV_FLAGS or word.startswith('--unset='):
+                    rest = rest[1:]
+                elif not word.startswith('-') and '=' in word:
+                    var = word.split('=', 1)[0]
+                    if var not in SAFE_ENV_VARS and not unknown:
+                        unknown = f'environment override {var}='
                     rest = rest[1:]
                 elif word in ('-u', '--unset'):
                     rest = rest[2:]
                 else:   # -S/--split-string carry a whole command; -C changes directory; others unread
-                    return [UNREADABLE_WRAPPER]
+                    return [UNREADABLE_WRAPPER], privileged, xargs, unknown
             argv = rest
             continue
         if head in WRAPPERS or head == 'xargs':
+            if head in ('sudo', 'doas'):
+                privileged = True
+            if head == 'xargs':
+                xargs = True
             rest = argv[1:]
             takes_value = WRAPPER_OPTION_ARGS.get(head, set())
             while rest and rest[0].startswith('-') and rest[0] != '--':
@@ -313,7 +354,26 @@ def _peel(argv: list) -> list:
             argv = rest[WRAPPER_POSITIONALS.get(head, 0):]
             continue
         break
-    return argv
+    return argv, privileged, xargs, unknown
+
+
+def _cd_target(argv: list) -> str | None:
+    """Resolve the directory argument of ``cd``, stripping ``-P``/``-L``/``-e``/``-@``/``--``.
+    Returns ``None`` when the target is ``-`` or an unrecognized flag makes the directory unknown."""
+    index = 1
+    while index < len(argv) and argv[index].startswith('-') and argv[index] != '-':
+        word = argv[index]
+        if word == '--':
+            index += 1
+            break
+        if set(word[1:]) <= {'P', 'L', 'e', '@'}:
+            index += 1
+            continue
+        return None
+    if index >= len(argv):
+        return '~'
+    target = argv[index]
+    return None if target == '-' else target
 
 
 def _add_segment(result: Decoded, words: list, cwd_box: list, here_payload, pipe_in: bool, depth: int,
@@ -323,9 +383,10 @@ def _add_segment(result: Decoded, words: list, cwd_box: list, here_payload, pipe
     if background:
         words = words[:-1]
     argv, redirects = _split_redirects(words)
-    argv = _peel(argv)
+    argv, privileged, xargs, env_unknown = _peel(argv)
     segment = Segment(argv=argv, cwd=cwd_box[0], redirects=redirects, raw=raw, stdin_from_pipe=pipe_in,
-                      background=background, heredoc=here_payload)
+                      background=background, heredoc=here_payload, privileged=privileged, xargs=xargs,
+                      env_unknown=env_unknown)
     if any(SUBST in word or _SUBSTITUTION.search(word) for word in words):
         segment.unknown = 'command substitution'
         result.segments.append(segment)
@@ -339,12 +400,15 @@ def _add_segment(result: Decoded, words: list, cwd_box: list, here_payload, pipe
         return
     if here_payload is not None and program in ('cat', 'tee'):
         segment._literal = here_payload   # what this segment passes on, e.g. "cat <<EOF | bash"
-    if program == 'cd':
-        target = argv[1] if len(argv) > 1 else '~'
-        try:
-            cwd_box[0] = paths.expand(target, cwd_box[0])
-        except paths.Unknown:
+    if program == 'cd' and not segment.unknown and not segment.env_unknown:
+        target = _cd_target(argv)
+        if target is None:
             cwd_box[0] = None
+        else:
+            try:
+                cwd_box[0] = paths.expand(target, cwd_box[0])
+            except paths.Unknown:
+                cwd_box[0] = None
         return
     if program == 'eval':
         segment.unknown = 'eval of computed text'
@@ -363,9 +427,13 @@ def _add_segment(result: Decoded, words: list, cwd_box: list, here_payload, pipe
             segment.unknown = 'nested too deeply'
             result.segments.append(segment)
             return
+        if segment.env_unknown:
+            result.unknown.append(segment.env_unknown)
         inner = decode(payload, cwd_box[0], depth + 1, budget)
         for inner_segment in inner.segments:
             inner_segment.decoded_from = inner_segment.decoded_from or how
+            if segment.privileged:
+                inner_segment.privileged = True
         result.segments.extend(inner.segments)
         result.unknown.extend(inner.unknown)
         return

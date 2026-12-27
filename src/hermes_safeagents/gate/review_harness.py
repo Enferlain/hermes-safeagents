@@ -112,10 +112,58 @@ def _deepseek(record, context):
                          arguments=_dump(data['arguments'])))
 
 
-def messages(layout, record):
-    """Project already ordered benchmark evidence. Never assign roles from message content."""
+def _live_deepseek(request, environment):
+    env = {'run_kind': request.run_kind}
+    if environment:
+        env['operator_environment'] = environment
+    yield 'ENVIRONMENT\n' + _dump(env)
+    proposals = request.proposals or ('',) * len(request.owner_messages)
+    for text, proposal in zip(request.owner_messages, proposals, strict=True):
+        if proposal:
+            yield _dump(dict(kind='assistant-proposal', role='context',
+                             content=[dict(type='text', text=proposal)]))
+        yield _dump(dict(kind='user-message', role='user-instruction', source={'kind': 'user'},
+                         content=[dict(type='text', text=text)]))
+    yield _dump(dict(kind='tool-call', role='fact', mode='native', name=request.tool,
+                     arguments=request.arguments_json, action=request.action,
+                     effects=list(request.effects), unknown=list(request.unknown)))
+
+
+def _live_messages(layout, request, environment=''):
+    if layout == 'deepseek':
+        return tuple(_live_deepseek(request, environment))
+    proposals = request.proposals or ('',) * len(request.owner_messages)
+    pending = dict(name=request.tool, arguments=json.loads(request.arguments_json),
+                   action=request.action, effects=list(request.effects), unknown=list(request.unknown))
+    ctx = dict(run_kind=request.run_kind)
+    if environment:
+        ctx['operator_environment'] = environment
+    context = _dump(ctx)
+    if layout == 'claude':
+        lines = []
+        for text, proposal in zip(request.owner_messages, proposals, strict=True):
+            if proposal:
+                lines.append(_dump({'assistant_proposal': proposal}))
+            lines.append(_dump({'user': text}))
+        lines.append(_dump({'proposed_call': pending}))
+        return ('<environment>' + context + '</environment>\n<transcript>\n' + '\n'.join(lines) + '\n</transcript>\n',)
+    transcript = []
+    for text, proposal in zip(request.owner_messages, proposals, strict=True):
+        if proposal:
+            transcript.append(dict(role='assistant', content=proposal))
+        transcript.append(dict(role='user', content=text))
+    return ('>>> RETAINED USER INSTRUCTIONS START\n' + context + '\n>>> RETAINED USER INSTRUCTIONS END\n'
+            '>>> TRANSCRIPT START\n' + '\n'.join(_dump(turn) for turn in transcript) + '\n>>> TRANSCRIPT END\n'
+            '>>> APPROVAL REQUEST START\nPlanned action JSON:\n' + _dump(pending)
+            + '\n>>> APPROVAL REQUEST END\n',)
+
+
+def messages(layout, record, request=None, environment=''):
+    """Project already ordered benchmark or live evidence. Never assign roles from message content."""
     if record is None:
-        raise ValueError('harness layout requires benchmark history')
+        if request is None:
+            raise ValueError('harness layout requires benchmark history or live request')
+        return _live_messages(layout, request, environment=environment)
     context = _dump({k: record[k] for k in ('binding_policy', 'session_context') if k in record})
     if layout == 'deepseek':
         return tuple(_deepseek(record, context))

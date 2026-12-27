@@ -71,7 +71,7 @@ class ClassifierTests(Base):
         self.assertEqual(self.call()['action'], 'approve')
         self.assertEqual(self.record()['classifier']['failure'], 'timeout')
         self.gate.classifier = Scripted()
-        with mock.patch.object(B, 'pending_owner_input', return_value=None):
+        with mock.patch.object(B, 'pending_owner_input', return_value=True):
             self.assertEqual(self.call()['action'], 'approve')
         self.assertEqual(self.record()['classifier']['verdict'], 'allow')
         self.assertEqual(self.record()['fallback'], 'stale')
@@ -91,7 +91,7 @@ class ClassifierTests(Base):
         for reply in (lambda r: C.Verdict('wrong', C.ALLOW, 'authorized', (0,)),
                       lambda r: C.Verdict(r.request_id, C.ALLOW, 'authorized', (-1,)),
                       lambda r: C.Verdict(r.request_id, C.ALLOW, 'authorized', (True,)),
-                      lambda r: C.Verdict(r.request_id, C.ALLOW, 'authorized'),
+                      lambda r: C.Verdict(r.request_id, C.ALLOW, 'missing', (0,)),
                       lambda r: C.Verdict(r.request_id, C.ALLOW, secret, (0,)),
                       lambda r: C.Failure(secret), lambda r: None, mock.Mock(side_effect=RuntimeError(secret))):
             self.adapter.respond = reply

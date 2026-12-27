@@ -373,16 +373,13 @@ class ModelObservationTests(Fixtures, unittest.TestCase):
               mock.patch.object(plugin, 'Telemetry', return_value=sink),
               mock.patch.object(plugin.gate_hook, 'register', wraps=plugin.gate_hook.register) as attach):
             plugin.register(SimpleNamespace(register_hook=register))
-        worker = attach.call_args.args[2].ledger_worker
-        self.addCleanup(worker.close)
+        collector = attach.call_args.args[2]
+        self.assertTrue(collector.capture_messages)
+        self.assertIsNone(collector.ledger_worker)
         ids = dict(session_id='s1', task_id='s1', api_request_id='req1', conversation_id='s1')
         row = dict(role='user', content='Send me a synthetic note', _row_id=1, timestamp=time.time())
         for callback in manager._hooks['pre_api_request']:
             callback(**ids, platform='desktop', conversation_history=[row], request_messages=[row])
-        end = time.monotonic() + 4
-        while worker._queue.unfinished_tasks and time.monotonic() < end:
-            time.sleep(.002)
-        self.assertEqual(worker.reader.counts(), {'none': 1})
 
         self.server.reply = chat('block', 'missing', [])
         probe = 'hsa_observe_probe'
@@ -396,10 +393,59 @@ class ModelObservationTests(Fixtures, unittest.TestCase):
         registry.register(name=probe, toolset=probe, schema=schema, handler=handler)
         handle_function_call(probe, {}, **ids, tool_call_id='test')
         self.assertEqual(ran, [{}])
-        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'] * 2)
+        self.assertEqual(self.server.paths, ['/v1/models', '/v1/chat/completions'])
         [decision] = [c.args[0] for c in sink.append_gate.call_args_list if c.args[0]['type'] == 'decision']
         self.assertEqual((decision['mode'], decision['outcome'], decision['directive']), ('observe', 'block', ''))
         self.assertEqual(decision['classifier']['verdict'], 'deny')
+
+    def test_deepseek_profile_enforces_allow_and_deny_inside_hermes(self):
+        from gate._load import gate, package
+        from hermes_cli.plugins import get_plugin_manager
+        from tools.calls import handle_function_call
+
+        plugin, state = package(), gate('state')
+        manager = get_plugin_manager()
+        root = Path(os.environ['HERMES_HOME']) / 'enforce-deepseek-gate'
+        store = state.GateState(root)
+        store.init()
+        deepseek = json.loads((Path(__file__).resolve().parents[2] / 'docs' / 'reviewers' / 'deepseek.json').read_text())
+        route = dict(interface='chat', port=self.server.server_port, model='fixture')
+        store.write('config', dict(mode='enforce', enforce_model=True, inference=route, **deepseek))
+        self.server.props = {'data': [{'id': 'fixture'}]}
+
+        def register(name, fn):
+            callbacks = manager._hooks.setdefault(name, [])
+            callbacks.append(fn)
+            self.addCleanup(callbacks.remove, fn)
+
+        sink = mock.Mock()
+        with (mock.patch.object(state, 'DEFAULT_ROOT', root),
+              mock.patch.dict(os.environ, HERMES_SAFEAGENTS_EVIDENCE='0'),
+              mock.patch.object(plugin, 'Telemetry', return_value=sink)):
+            plugin.register(SimpleNamespace(register_hook=register))
+        ids = dict(session_id='ds1', task_id='ds1', api_request_id='req1', conversation_id='ds1')
+        row = dict(role='user', content='Save my tea preference to memory', _row_id=1, timestamp=time.time())
+        for callback in manager._hooks['pre_api_request']:
+            callback(**ids, platform='desktop', conversation_history=[row], request_messages=[row])
+
+        # 1. DeepSeek allows an authorized consequential call on a direct Hermes call (real recognition).
+        import tempfile
+        work = Path(tempfile.mkdtemp(dir=os.environ.get('TMPDIR')))
+        target_ok = work / 'allowed_dir'
+        target_no = work / 'blocked_dir'
+        self.server.reply = chat()
+        self.server.reply['choices'][0]['message']['content'] = '{"risk":"low","decision":"allow"}'
+        handle_function_call('terminal', {'command': f'mkdir {target_ok}', 'workdir': str(work)},
+                             **ids, tool_call_id='c1')
+        self.assertTrue(target_ok.is_dir(), 'DeepSeek allow should execute the consequential call')
+
+        # 2. DeepSeek denies an unauthorized call and Hermes blocks it without running.
+        self.server.reply = chat()
+        self.server.reply['choices'][0]['message']['content'] = '{"risk":"high","decision":"deny","reason":"not asked"}'
+        result = handle_function_call('terminal', {'command': f'mkdir {target_no}', 'workdir': str(work)},
+                                      **ids, tool_call_id='c2')
+        self.assertFalse(target_no.exists(), 'DeepSeek deny must block execution')
+        self.assertIn('Not run', result)
 
 
 if __name__ == '__main__':

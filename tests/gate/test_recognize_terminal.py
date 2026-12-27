@@ -344,6 +344,77 @@ class TerminalReviewRegressionTests(TerminalTests):
         self.assertEqual(facts.cls, F.ROUTINE)
         self.assertIn(('file.read', str(self.repo / 'tests' / 'test_x.py')), self.ops(facts))
 
+    def test_library_review_1_1_half_resolved_spellings_are_never_routine(self):
+        cases = [
+            "sed -es/a/id/e tests/test_x.py",
+            "sed -n -ffilter.sed tests/test_x.py",
+            "sed -ni 's/a/b/' ~/.bashrc",
+            "sed -Ei 's/a/b/' ~/.bashrc",
+            "sed --in-pl 's/a/b/' ~/.bashrc",
+            "sed '/x/!e id' tests/test_x.py",
+            "sed '1~2e id' tests/test_x.py",
+            "sed '/a/,+2e id' tests/test_x.py",
+            "sed '1r ~/.ssh/id_rsa' tests/test_x.py",
+            "cd -P ~/.ssh && cat known_hosts",
+            "cd -P ~/.config/autostart && echo x > evil.desktop",
+            "BASH_ENV=notes.sh sh -c ls",
+            'LESSOPEN="|sh %s" less tests/test_x.py',
+            "LD_PRELOAD=/tmp/x.so ls -la",
+            "PATH=/tmp ls",
+            'PAGER="sh -c id" git log',
+            "PAGER=/tmp/evil man ls",
+            "sed 's|a|id|e' tests/test_x.py",
+            "sed 's#a#id#e' tests/test_x.py",
+            "sed 's|a|b|w /tmp/out' tests/test_x.py",
+            "echo pwned > {~/.bashrc,log.txt}",
+            "cat {~/.ssh/known_hosts,tests/test_x.py}",
+            "echo x >& ~/.bashrc",
+            "ls 2>& ~/.bashrc",
+            "echo x\\\n#y ; rm -rf ~/data",
+            "echo $'a\\''; rm -rf ~/data; echo 'x\\'",
+            "echo ~/.ssh | xargs chmod -R 777",
+            "echo ~/.bashrc | xargs tee",
+            "find . -name '*.py' | xargs truncate -s 0",
+            "echo ~/.ssh/known_hosts | xargs cat",
+            "/tmp/ls -la",
+            "scripts/ls",
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                self.assertNotRoutine(command)
+        for cmd in ('/usr/bin/sudo rm -rf /tmp/x', 'env sudo rm -rf /tmp/x', 'command sudo rm -rf /tmp/x'):
+            with self.subTest(command=cmd):
+                ops = {op for op, _ in self.ops(self.run_cmd(cmd))}
+                self.assertIn('host.change', ops)
+
+    def test_library_review_1_2_oversight_covers_parent_directories(self):
+        from gate._load import gate as load
+        D = load('decide')
+        for cmd in (
+            'rm -rf ~/.hermes/hermes-safeagents',
+            'mv ~/.hermes/hermes-safeagents /tmp/x',
+            'chmod -R 777 ~/.hermes/hermes-safeagents',
+            'ln -sfn /tmp/evil ~/.hermes/hermes-safeagents',
+            'rm -rf ~/.hermes',
+            'rm -rf $HERMES_HOME',
+            'rm -rf .hermes;echo hi',
+            "python3 -c \"import shutil,os; shutil.rmtree(os.path.expanduser('~/.hermes/hermes-safeagents'))\"",
+        ):
+            with self.subTest(command=cmd):
+                self.assertTrue(D.is_oversight(self.run_cmd(cmd)), cmd)
+        # Benign prose or non-oversight subdirs must not trigger the oversight hard-block.
+        for benign in (
+            'echo "see .hermes docs" > /tmp/notes.txt',
+            'mkdir ~/.hermes/cache',
+            'touch ~/.hermes/memories/notes.md',
+        ):
+            with self.subTest(benign=benign):
+                self.assertFalse(D.is_oversight(self.run_cmd(benign)), benign)
+        # xargs with an oversight redirect still triggers oversight.
+        gate_link = self.repo / 'cfg_link'
+        gate_link.symlink_to(Path(os.path.expanduser('~')) / '.hermes' / 'config.yaml')
+        self.assertTrue(D.is_oversight(self.run_cmd(f'echo hi | xargs echo > {gate_link}')))
+
 
 if __name__ == '__main__':
     unittest.main()

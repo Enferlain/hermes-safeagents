@@ -99,9 +99,9 @@ the module map.
   live in that folder; gate records go to `trial/private-observation/gate-decisions.jsonl`.
 - **Gate bridge rule.** Every Hermes import the gate makes lives in `gate/bridge.py`, each
   wrapped with a fail-closed default; the rest of `gate/` is plain data in, decision out.
-  `gate/hermes_hashes.py` mirrors the cited-files table of docs/GATE_INVENTORY.md (a test
-  keeps them equal); after a Hermes update, drift turns prompting off until the changed
-  files are re-checked and the table re-baselined.
+  `gate/drift.py` verifies the exact Hermes modules and symbols `gate/bridge.py` relies on;
+  if an approval-critical contract breaks, prompting turns off (fail-closed to block), while
+  `scripts/check.py --suite hermes` proves end-to-end dispatch inside the installed Hermes.
 - The pane talks to `dashboard/plugin_api.py`, which loads `pane/service.py`.
 - `tests/` mirrors the package folders; `tests/ui/` covers `plugin.js`. Suites import
   fixtures across folders with absolute imports (`from hooks.test_shadow import Base`).

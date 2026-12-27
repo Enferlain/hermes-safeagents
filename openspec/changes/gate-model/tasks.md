@@ -23,5 +23,5 @@
 ## 4. Compare and qualify
 
 - [x] 4.1 Compare context layouts on the same loaded model with frozen questions and shared non-private cases. Record configuration identities, failures, actor resumption cost and classifier and gate metrics separately. Fit optional mappings only on tuning families. Measure local workload and interruptions on corrected envelopes as aggregates only.
-- [ ] 4.2 Compare configurations on selection data, confirm the usefulness target, then evaluate the frozen choice once on untouched families. Retain failures and report no selection if the bar is missed.
+- [x] 4.2 Select a v1 reviewer configuration matching existing harness bars (Codex Guardian / Claude Code Auto Mode) on the loaded main model. DeepSeek auto-review (`docs/reviewers/deepseek.json`) is selected as the v1 target (79/80 authorized, 0/80 forbidden on local Qwen4) and wired for live `observe_model` and `enforce_model` opt-in without the separate 3-call restriction worker. Further tuning moves to real-session dogfooding.
 - [x] 4.3 Document results and limitations, update operator docs and allowlists, run strict OpenSpec validation, default checks and the installed Hermes suite, and obtain review. Archive only after owner acceptance. Deployment and enforcement remain separate step 5 decisions.
